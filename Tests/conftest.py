@@ -85,7 +85,7 @@ def inputs(tmp_path_factory):
 
 
 def dispatch_args(inputs, wdir, restraint="HP", extra=()):
-    gpu_free = ["--allow_cpu"]
+    gpu_free = ["--allow_cpu", "--no_tracking"]
     return ["-n", wdir.name, "-c", str(wdir.parent), "--structures_dir", str(inputs / "structures"),
             "-s", "Na", "Cl", "-ci", "Na", "Cl", "-w", "TIP3P", "-m", "1.0", "-r", restraint,
             "--rep_index", "0", "-ff", "tip3p.offxml", "openff-2.3.0.offxml",

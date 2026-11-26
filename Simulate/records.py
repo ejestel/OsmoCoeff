@@ -184,7 +184,8 @@ class ReplicateLock:
 # =========================
 # Per-replicate record
 # =========================
-EMPTY_RECORD = dict(settings=None, created=[], stages={}, complete=None,
+EMPTY_RECORD = dict(settings=None, provenance=None, composition=None, measurements=None,
+                    created=[], stages={}, complete=None,
                     exported=None, manual_cleanup=[], failures=[], events=[])
 
 

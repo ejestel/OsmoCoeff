@@ -41,5 +41,11 @@ command -v squeue >/dev/null || echo "WARNING: squeue not found; locks of other 
 
 python "$REPO/Setup/check_environment.py" --require-gpu || exit 1
 
+# In a job array, the task id is the replicate index unless one was given.
+if [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && [[ " $* " != *" --rep_index "* && " $* " != *" -rn "* ]]; then
+    set -- "$@" --rep_index "$SLURM_ARRAY_TASK_ID"
+    echo "array task: replicate $SLURM_ARRAY_TASK_ID"
+fi
+
 # exec: Slurm's signals reach Python directly
 exec python -u "$REPO/Simulate/osmotic_dispatch.py" "$@"

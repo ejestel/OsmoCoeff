@@ -22,7 +22,7 @@ import hashlib
 import logging
 import math
 import pickle
-import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -39,6 +39,7 @@ from polymerist.mdtools.openmmtools.parameters import (
 import importlib.util
 
 import checks
+import measure
 import outputs
 import records
 import stages
@@ -113,6 +114,8 @@ def parse_args(argv=None):
     parser.add_argument('--wallforce_interval_ps', type=float, default=0.5, help='FBP only; 0 = off')
     parser.add_argument('--ion_charge_method', default='auto',
                         help="Charges of polyatomic ions; 'auto' = the force field's own model (NAGL)")
+    parser.add_argument('--no_tracking', action='store_true',
+                        help='Do not refresh the experiment tracker tables in <cwd>/tracking')
     parser.add_argument('--allow_cpu', action='store_true', help='Allow running without a GPU (tests only)')
     args = parser.parse_args(argv)
 
@@ -288,6 +291,13 @@ def run_metadata(args, molality, replicate, system) -> dict:
     )
 
 
+def _device_name(simulation):
+    platform = simulation.context.getPlatform()
+    if "DeviceName" in platform.getPropertyNames():
+        return platform.getPropertyValue(simulation.context, "DeviceName")
+    return None
+
+
 # =========================
 # One replicate
 # =========================
@@ -339,6 +349,8 @@ class Replicate:
         if record.data["complete"]:
             if differences:
                 return self._refuse("finished with different settings; not touched", differences)
+            if not record.data.get("measurements"):
+                self._measure()
             if not record.data["exported"]:
                 self._export()
                 return "complete (results exported now)"
@@ -371,7 +383,11 @@ class Replicate:
 
         build = self._load_or_build()
         system = self._restrained_system(build)
+        record.data["provenance"] = self._provenance()
+        record.data["composition"] = measure.composition(build['topology'], *self.args.salt)
+        record.save()
         self._run_stages(build, system)
+        self._measure()
         self._export()
         return "complete"
 
@@ -450,6 +466,43 @@ class Replicate:
             *stages.with_lz(system.getDefaultPeriodicBoxVectors(), args.lz.value_in_unit(nanometer)))
         return system
 
+    # ---------- facts for the experiment tracker ----------
+    def _provenance(self) -> dict:
+        args = self.args
+        paths = input_paths(args, self.molality, self.index)
+        fingerprint = records.read_json(self.build_info_path)["fingerprint"]
+        row = args.rows[self.molality]
+        box = args.SD.BOX
+        return dict(
+            force_fields=[Path(f).name for f in [*args.ff_files, *([args.extra_ff] if args.extra_ff else [])]],
+            force_field_sha256=fingerprint["force_field_sha256"], ion_charge_method=args.ion_charge_method,
+            pdb=paths['pdb'].name, pdb_sha256=fingerprint["pdb_sha256"],
+            salt_data=Path(args.salt_data).name, salt_data_sha256=records.sha256(args.salt_data),
+            nominal_box_nm=[box["lx"], box["ly"], args.lz.value_in_unit(nanometer)],
+            experimental_osmotic_coefficient=row.osmotic_coefficient,
+            versions=fingerprint["versions"], dispatch_version=DISPATCH_VERSION)
+
+    def _measure(self):
+        """Box area and reservoir density. A failure here never undoes completion."""
+        prod = list(self.schedule)[-1]
+        folder = self.wdir / prod
+        try:
+            # The topology must come from the build: residue numbers repeat in large PDB files, and
+            # OpenMM's PDB reader then drops atoms.
+            with open(self.build_path, "rb") as fh:
+                topology = pickle.load(fh)['topology']
+            centers = {ion.upper(): element for ion, element in zip(self.args.salt, self.args.centerion)}
+            found = measure.production_measurements(
+                folder / f"{prod}_trajectory.dcd", topology, centers,
+                self.args.z_center.value_in_unit(nanometer))
+            self.record.data["measurements"] = found
+            self.record.save()
+            LOGGER.info(f"{self.postfix}: production mean area {found['area_mean_nm2']:.4f} nm^2, reservoir "
+                        f"density {found['reservoir_density_g_cm3']:.4f} g/cm^3 "
+                        f"({found['reservoir_ions_mean']:.2f} ions in the reservoir slabs on average)")
+        except Exception:
+            LOGGER.exception(f"{self.postfix}: could not measure area / reservoir density (rerun to retry)")
+
     # ---------- stages ----------
     def _remove_or_raise(self, paths):
         self.lock.verify()
@@ -464,6 +517,7 @@ class Replicate:
             self.record.data["stages"].pop(name, None)
         self.record.data["complete"] = None
         self.record.data["exported"] = None
+        self.record.data["measurements"] = None
         self.record.save()
         self._remove_or_raise([self.wdir / name for name in names])
 
@@ -509,6 +563,7 @@ class Replicate:
                     self.wdir, name, params, build['topology'], system,
                     stages.final_state_path(self.wdir, names[index - 1]), lz_nm, barostat, args.allow_cpu)
             platform = stages.check_platform(simulation, args.allow_cpu)
+            device = _device_name(simulation)
             checks.check_finite_energy(simulation.context)
             # check the charges again on the System that was actually simulated
             self._check_charges(simulation.system, simulation.topology)
@@ -520,7 +575,8 @@ class Replicate:
                 paths, final_state, system.getNumParticles(), params.integ_params.num_samples,
                 params.integ_params.num_steps, params.integ_params.time_step)
             self.record.data["stages"][name] = dict(
-                finished=records.now(), job=records.job_label(), platform=platform,
+                finished=records.now(), job=records.job_label(), platform=platform, device=device,
+                code=measure.code_version(),
                 start_box_nm=start_box, end_box_nm=end_box,
                 final_state_sha256=records.sha256(final_state))
             self.record.data["n_atoms"] = system.getNumParticles()
@@ -602,6 +658,7 @@ class Replicate:
         try:
             self.lock.verify()
             self.record.data["stages"] = {}
+            self.record.data["measurements"] = None
             self.record.save()
             left = self.record.remove(self.record.created_paths())
         except records.LockLost:
@@ -614,6 +671,19 @@ class Replicate:
         listing = "; ".join(f"{p} ({why})" for p, why in left)
         return ("clear simulation failure, but some files could not be deleted. DELETE THESE MANUALLY before "
                 f"rerunning (other builds can still be reused): {listing}")
+
+
+def refresh_tracking(args):
+    """Update the experiment tables after each replicate. Never allowed to affect a run."""
+    if args.no_tracking:
+        return
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tracking"))
+        import track
+        if track.DEFAULT_PLAN.is_file():
+            track.refresh(args.cwd.resolve(), track.DEFAULT_PLAN)
+    except Exception:
+        LOGGER.warning("could not refresh the experiment tracker; run Tracking/track.py by hand", exc_info=True)
 
 
 def main(argv=None):
@@ -636,6 +706,7 @@ def main(argv=None):
         for index in args.replicates:
             replicate = Replicate(args, ff, molality, index)
             results[replicate.postfix] = replicate.run()
+            refresh_tracking(args)
 
     LOGGER.info("Summary:\n  " + "\n  ".join(f"{name}: {result}" for name, result in results.items()))
     return results
