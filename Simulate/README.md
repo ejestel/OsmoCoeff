@@ -109,6 +109,29 @@ failed_replicates.log        errors and refusals only
 minimization), with that stage's starting box. `<stage>_..._state.xml` is rewritten during the run, so
 it does not show that a stage finished.
 
+## Pure water
+
+`pure_water.py` runs pure TIP3P water to get the values the salt simulations are compared with: density,
+isothermal compressibility, dielectric constant and the Debye-Hueckel slope A. It uses the same force-field
+build, run lengths per stage, time step, thermostat, output checks, resuming and locks as a salt run.
+The differences: no ions or restraint, and an **isotropic** barostat (1.01325 bar).
+
+```bash
+# on the cluster, from the runs folder: four independent replicates
+sbatch --array=0-3 $REPO/Simulate/slurm/run_pure_water.sbatch -n PURE_WATER_TIP3P
+# when they have finished
+python $REPO/Simulate/pure_water.py --summary PURE_WATER_TIP3P
+```
+
+Defaults: 2100 waters (about a 4.0 nm cube), 50 ps NVT, 1 ns NPT, 20 ns production saved every 2 ps
+(about 0.8 GB of trajectory per replicate). Starting boxes are packed with packmol (seed 1000 + replicate).
+`--summary` writes `pure_water_summary.json` with the mean over replicates and two standard errors:
+between replicates (use this with 3 or more) and from 10 blocks within each replicate. The tracker lists
+these runs as `pure water`.
+
+`A_molar` has the same definition as `debye_huckel_A_molar()` in the HP analysis (slope of ln(gamma+-),
+per sqrt(mol/L)); `A_molal = A_molar * sqrt(density)`; `A_phi = A_molal / 3`.
+
 ## Tests
 
 From the repository root, with the environment active:

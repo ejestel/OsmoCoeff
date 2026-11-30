@@ -32,6 +32,9 @@ import replicate_status               # noqa: E402
 DEFAULT_PLAN = REPO / "Config" / "experiments.csv"
 STATUSES = ["Pending", "Queued", "Running", "Needs attention", "To analyze", "Analyzed", "Done"]
 M_WATER_KG_PER_MOL = 0.01801528
+# {tracker column: name in a pure-water replicate's measurements}
+WATER_COLUMNS = {"water_density_g_cm3": "density_g_cm3", "water_compressibility_per_bar": "compressibility_per_bar",
+                 "water_dielectric": "dielectric", "water_A_molar": "A_molar", "water_A_molal": "A_molal"}
 
 
 # =========================
@@ -210,6 +213,11 @@ def replicate_row(record, wdir, analyses) -> dict:
         archived=archive["recorded"] if archive else "",
         archive_location=archive["location"] if archive else "",
     )
+    if settings.get("restraint_type") == "pure_water":
+        row.update(method="pure water")
+        row.update({column: measured.get(key, "") for column, key in WATER_COLUMNS.items()})
+        if not measured and state in ("To analyze", "Analyzed", "Done"):
+            row["detail"] = "water properties not computed: rerun the same command"
     if analysis:
         values = dict(analysis.get("results", {}))
         values.update(analysis.get("per_replicate", {}).get(record.name, {}))
@@ -262,10 +270,11 @@ def collect(plan_rows, runs_root, queue) -> list:
         for folder in sorted(p for p in records_dir.iterdir() if p.is_dir()):
             if (wdir, folder.name) not in claimed:
                 record = records.ReplicateRecord(wdir, folder.name)
-                rows.append(dict(experiment="(not in plan)", priority="", run_folder=wdir.name,
+                row = replicate_row(record, wdir, analyses)
+                experiment = "pure water" if row["method"] == "pure water" else "(not in plan)"
+                rows.append(dict(experiment=experiment, priority="", run_folder=wdir.name,
                                  replicate=folder.name, replicate_index=folder.name.rsplit("_r", 1)[-1],
-                                 confirmed="", checked_by_user="", notes="",
-                                 **replicate_row(record, wdir, analyses)))
+                                 confirmed="", checked_by_user="", notes="", **row))
     return rows
 
 
@@ -313,6 +322,9 @@ def summarize(rows) -> list:
                        "npt_ns", "prod_ns", "openmm", "polymerist", "code", "git_commit", "run_dir",
                        "analysis_date", "analysis_script", "analysis_dir"):
             out[column] = combined(members, column)
+        for column in WATER_COLUMNS:
+            if any(column in m for m in members):
+                out[column], out[f"{column}_sem"] = _mean_sem([m.get(column, "") for m in finished])
         for column in sorted({c for m in members for c in m if c.startswith("analysis_")} - set(out)):
             out[column] = combined(members, column)
         out["checked_by_user"] = members[0]["checked_by_user"]

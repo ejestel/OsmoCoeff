@@ -43,8 +43,10 @@ def copy_system(system):
 
 
 def with_lz(box_vectors, lz_nm):
-    """Same box, with the length of the third vector set to lz_nm."""
+    """Same box, with the length of the third vector set to lz_nm (None: unchanged, for pure water)."""
     a, b, c = box_vectors
+    if lz_nm is None:
+        return a, b, c
     xyz = c.value_in_unit(nanometer)
     length = float(np.linalg.norm([xyz[0], xyz[1], xyz[2]]))
     if length == 0:

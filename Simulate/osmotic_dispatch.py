@@ -343,7 +343,7 @@ class Replicate:
 
     def _run_locked(self) -> str:
         record = self.record
-        settings = run_settings(self.args, self.molality)
+        settings = self._settings()
         differences = describe_differences(record.data["settings"] or settings, settings)
 
         if record.data["complete"]:
@@ -384,12 +384,44 @@ class Replicate:
         build = self._load_or_build()
         system = self._restrained_system(build)
         record.data["provenance"] = self._provenance()
-        record.data["composition"] = measure.composition(build['topology'], *self.args.salt)
+        record.data["composition"] = self._composition(build['topology'])
         record.save()
         self._run_stages(build, system)
         self._measure()
         self._export()
         return "complete"
+
+    # ---------- what differs for other kinds of system (see pure_water.py) ----------
+    def _settings(self) -> dict:
+        return run_settings(self.args, self.molality)
+
+    def _composition(self, topology) -> dict:
+        return measure.composition(topology, *self.args.salt)
+
+    def _lz_nm(self):
+        """Z length imposed on every stage."""
+        return self.args.lz.value_in_unit(nanometer)
+
+    def _barostat(self):
+        args = self.args
+        return stages.membrane_barostat(
+            args.pressure_bar, args.surface_tension_bar_nm, args.temperature_K, args.barostat_freq)
+
+    def _write_metadata(self, system):
+        self.record.mark_created(self.metadata_path)
+        metadata = run_metadata(self.args, self.molality, self.index, system)
+        records.write_json(self.metadata_path, metadata)
+        return metadata
+
+    def _after_stages(self, metadata):
+        self._report_wall_pressure(metadata)
+
+    def _build_system(self):
+        paths = input_paths(self.args, self.molality, self.index)
+        LOGGER.info(f"{self.postfix}: building from {paths['pdb']}")
+        return system_build.build_replicate(
+            self.args.restraint_type, paths['pdb'], paths['sdf'], self.ff, self.args.water, self.args.lz,
+            self.args.ion_charge_method)
 
     def _refuse(self, reason, details) -> str:
         message = f"{self.postfix}: NOT run: {reason}:\n    " + "\n    ".join(details)
@@ -439,11 +471,7 @@ class Replicate:
             self._remove_or_raise([self.build_path, self.build_info_path])
 
         self.step = "system build"
-        paths = input_paths(self.args, self.molality, self.index)
-        LOGGER.info(f"{self.postfix}: building from {paths['pdb']}")
-        build = system_build.build_replicate(
-            self.args.restraint_type, paths['pdb'], paths['sdf'], self.ff, self.args.water, self.args.lz,
-            self.args.ion_charge_method)
+        build = self._build_system()
         self.lock.verify()
         self.build_path.parent.mkdir(parents=True, exist_ok=True)
         record.mark_created(self.build_path)
@@ -540,10 +568,8 @@ class Replicate:
             self._discard_from(first)
             if first:
                 LOGGER.info(f"{self.postfix}: resuming at {names[first]}; keeping {names[:first]}")
-        lz_nm = args.lz.value_in_unit(nanometer)
-        self.record.mark_created(self.metadata_path)
-        metadata = run_metadata(args, self.molality, self.index, system)
-        records.write_json(self.metadata_path, metadata)
+        lz_nm = self._lz_nm()
+        metadata = self._write_metadata(system)
 
         for index in range(first, len(names)):
             name, params = names[index], self.schedule[names[index]]
@@ -557,8 +583,7 @@ class Replicate:
                 simulation, paths, start_box = stages.run_first_stage(
                     self.wdir, name, params, build['topology'], system, build['positions'], lz_nm)
             else:
-                barostat = stages.membrane_barostat(
-                    args.pressure_bar, args.surface_tension_bar_nm, args.temperature_K, args.barostat_freq)
+                barostat = self._barostat()
                 simulation, paths, start_box = stages.run_continuation(
                     self.wdir, name, params, build['topology'], system,
                     stages.final_state_path(self.wdir, names[index - 1]), lz_nm, barostat, args.allow_cpu)
@@ -589,7 +614,7 @@ class Replicate:
         self.record.data["complete"] = dict(time=records.now(), job=records.job_label())
         self.record.save()
         LOGGER.info(f"{self.postfix}: COMPLETE")
-        self._report_wall_pressure(metadata)
+        self._after_stages(metadata)
 
     def _report_wall_pressure(self, metadata):
         """FBP equilibration check; reports only, nothing is changed or discarded."""

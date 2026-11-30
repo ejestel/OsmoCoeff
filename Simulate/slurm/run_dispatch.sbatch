@@ -48,4 +48,5 @@ if [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && [[ " $* " != *" --rep_index "* && " $* "
 fi
 
 # exec: Slurm's signals reach Python directly
-exec python -u "$REPO/Simulate/osmotic_dispatch.py" "$@"
+# SIM_SCRIPT is set only by run_pure_water.sbatch
+exec python -u "$REPO/Simulate/${SIM_SCRIPT:-osmotic_dispatch.py}" "$@"
