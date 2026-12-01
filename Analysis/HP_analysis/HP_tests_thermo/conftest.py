@@ -7,7 +7,6 @@ suite applies to any box size, salt or water model. Run it on its own:
 
     pytest HP_tests_thermo
 """
-import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +15,7 @@ import pytest
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
-_SEARCH_DIRS = [PROJECT / "salt_data"]   # build_salt_data.py and salt_reference.py
+_SEARCH_DIRS = [PROJECT / "salt_data"]   # salt_reference.py
 
 import MDAnalysis as mda                                        # noqa: E402
 import HP_analysis_replicates_thermo as hp                      # noqa: E402
@@ -96,18 +95,61 @@ def write_case(tmp_path, n_rep=2, ktag="k1p56", mi="35", **kw):
     return d
 
 
+SALT_DATA_TEMPLATE = '''"""Synthetic salt data for the tests (same layout as the files the setup writes)."""
+from dataclasses import dataclass
+
+BOX = {box!r}
+
+
+@dataclass(frozen=True)
+class SaltData:
+    salt: str
+    molality: float
+    osmotic_coefficient: float
+    density: float
+    num_particles: int
+    k_HP: float
+    delta_z_FBP: float
+    k_FBP_wall: float
+
+    @property
+    def molarity(self) -> float:
+        return 1000.0 * self.molality * self.density / (1000.0 + self.molality * MOLAR_MASS[self.salt])
+
+
+def lookup(salt, molality, tol=1e-6):
+    for d in salt_infos:
+        if d["salt"] == salt and abs(d["molality"] - molality) < tol and d["num_particles"] > 0:
+            return SaltData(**d)
+    raise KeyError(f"{{salt}} at {{molality}} mol/kg not in the test salt data")
+
+
+MOLAR_MASS = {{"NaCl": 58.443}}
+VANT_HOFF = {{"NaCl": 2}}
+salt_infos = {rows!r}
+'''
+
+
 @pytest.fixture(scope="session")
 def salt_data_module(tmp_path_factory):
-    ref, builder = _locate("salt_reference.py"), _locate("build_salt_data.py")
-    if ref is None or builder is None:
-        pytest.skip("salt_reference.py / build_salt_data.py not found")
-    out = tmp_path_factory.mktemp("sd") / "salt_data_test.py"
-    proc = subprocess.run(
-        [sys.executable, str(builder), "build", "--reference", str(ref), "--box", str(LX), str(LY), str(LZ),
-         "--edge-tol", "3.9e-4", "--out", str(out)], cwd=builder.parent, capture_output=True, text=True)
-    if proc.returncode != 0:
-        pytest.fail(f"build_salt_data.py failed:\n{proc.stdout}\n{proc.stderr}")
-    return hp.load_salt_data(str(out))
+    """A salt data file for a 3 x 3 x 10 nm box with 60 NaCl pairs at 3.5 mol/kg, written here (it does not
+    depend on any setup program). Experimental values are only the table of molalities the results use."""
+    ref = _locate("salt_reference.py")
+    if ref is None:
+        pytest.skip("salt_reference.py not found")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_reference", ref)
+    reference = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+    box = dict(lx=LX, ly=LY, lz=LZ, area=LX * LY, volume_nm3=LX * LY * LZ, n_water=N_WATER, temperature=T_K,
+               reference_temperature=T_K, k_HP=K_HP, delta_z_FBP=LZ / 6, k_FBP_wall=4184.0, z_center=LZ / 2)
+    rows = [dict(salt="NaCl", molality=float(r["molality"]), osmotic_coefficient=float(r["osmotic_coefficient"]),
+                 density=float(r["density"]), num_particles=round(N_PAIRS * float(r["molality"]) / 3.5),
+                 k_HP=K_HP, delta_z_FBP=LZ / 6, k_FBP_wall=4184.0)
+            for r in reference.SALT_REFERENCE if r["salt"] == "NaCl"]
+    path = tmp_path_factory.mktemp("sd") / "salt_data_test.py"
+    path.write_text(SALT_DATA_TEMPLATE.format(box=box, rows=rows))
+    return hp.load_salt_data(str(path))
 
 
 # ---- analytic "world" used by the thermo round-trip tests -------------------------------------------------

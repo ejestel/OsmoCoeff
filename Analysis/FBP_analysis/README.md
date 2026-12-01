@@ -6,8 +6,7 @@ Method after Luo and Roux, J. Phys. Chem. Lett. 2010, 1, 183 (doi 10.1021/jz9000
 |---|---|
 | `FBP_analysis_replicates.py` | the analysis library (its docstring lists the history) |
 | `run_scripts/run_FBP_analysis.py` | edit the "USER INPUTS" block and run |
-| `FBP_tests/` | unit tests on synthetic inputs, no trajectories needed |
-| `structures/salt_data_48x48x144.py` | 14.4 nm salt data (needed by the tests) |
+| `FBP_tests/` | unit tests on synthetic inputs (including their own synthetic salt data); no trajectories needed |
 
 ## Origin
 
@@ -51,7 +50,7 @@ From this folder, in the `polymerist-osmocoeff` environment:
 
 Before running on new simulations, set these in the "USER INPUTS" block:
 
-    SALT_DATA    = "<runs>/structures/<the salt data file the simulation used>"
+    SALT_DATA    = "<runs>/structures/<the salt data file the simulation used>"   # one file per molality
     RESULTS_DIR  = "<runs>/<run folder>/result_files/{ktag}_{mi}m"
     OUT_DIR      = "<runs>/analysis/FBP/<run folder>"
     N_REPLICATES = <number of replicates>

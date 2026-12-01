@@ -61,18 +61,20 @@ class _Tee:
 # ===========================================================================
 
 # --- which system -----------------------------------------------------------
-SALT_DATA   = "structures/salt_data_48x48x144.py"
-RESULTS_DIR = "FBP_results/FBP_NaCl_TIP3P_144/{ktag}_{mi}m"
-OUT_DIR     = "results/FBP_NaCl_TIP3P_144"        # each run writes into OUT_DIR/<ktag>_<mi>m/
+# The runs folder, relative to this folder (the repository and the runs folder are siblings).
+# The setup writes ONE salt data file per molality, so analyse one molality at a time (MOLALITIES below).
+RUNS        = "../../../OsmoCoeff_runs"
+SALT_DATA   = f"{RUNS}/structures/salt_data_48x48x144_thirds.py"     # the file the simulation used
+RESULTS_DIR = RUNS + "/FBP_NaCl_TIP3P_144_thirds/result_files/{ktag}_{mi}m"
+OUT_DIR     = RUNS + "/analysis/FBP/FBP_NaCl_TIP3P_144_thirds"       # each run writes into OUT_DIR/<ktag>_<mi>m/
 
 ION1, ION2       = "Na", "Cl"        # capitalisation must match the topology / salt_data ("NaCl")
 CENTER1, CENTER2 = "Na", "Cl"        # central atom (element) of each ion (NH4 -> "N", NO3 -> "N")
 
 # --- which results ----------------------------------------------------------
 K            = 4184                  # wall force constant, kJ/mol/nm^2
-MOLALITIES   = [3.5]   # must exist in SALT_DATA and have a FBP_NaCl_TIP3P_144/k4184_<mi>m folder
-                                     # (3.5 m there is OLD data from Aug 28: run it separately with OLD_RESULTS = True)
-N_REPLICATES = 20
+MOLALITIES   = [3.5]   # must be the molality SALT_DATA was designed for, with a result_files/k4184_<mi>m folder
+N_REPLICATES = 6
 
 # --- which generation of results is in those folders ------------------------------------------------------
 # True : OLD FBP_membrane results, not synced to SALT_DATA: delta_z = 2.4 nm, T = 300 K, and the number of ion

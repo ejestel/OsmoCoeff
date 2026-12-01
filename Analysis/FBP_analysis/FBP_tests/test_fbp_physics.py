@@ -11,8 +11,7 @@ import FBP_analysis_replicates as fbp
 from openmm.unit import (angstrom, bar, kelvin, kilojoule_per_mole, nanometer, mole, litre,
                          AVOGADRO_CONSTANT_NA)
 
-SALT_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                         "structures", "salt_data_48x48x144.py")
+from conftest import SALT_DATA  # noqa: E402  (synthetic salt data, see conftest.py)
 K_ANG = (4184.0 * kilojoule_per_mole / nanometer ** 2).in_units_of(kilojoule_per_mole / angstrom ** 2)
 
 

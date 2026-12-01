@@ -5,7 +5,7 @@
 | `HP_analysis_replicates_thermo.py` | the analysis; call `run_analysis()` |
 | `run_hp.py` | runs the analysis on one run folder, with inputs from the records |
 | `salt_data/salt_reference.py` | experimental reference data, independent of box size |
-| `salt_data/build_salt_data.py` | makes the per-box `salt_data_*.py` files (and packmol inputs) |
+| `../../Setup/box_setup.py` | builds the boxes and writes the per-box `salt_data_*.py` files (see `Setup/SETUP_DECISIONS.md`) |
 | `HP_tests_thermo/` | tests on synthetic data ([how to run](HP_tests_thermo/README.md)) |
 
 ## Origin
