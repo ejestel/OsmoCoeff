@@ -12,26 +12,28 @@ molality key <mi> (3.5 -> 35, 0.1 -> 01):
     salt_data_<tag>_<mi>m.py                     read by the dispatcher and the analyses
     <salt>_<mi>m_<suffix>r<i>.pdb                one packmol structure per replicate
     design_<tag>_<salt>_<mi>m.json               every input, where it came from, and the predictions
-A series of molalities (FBP) is built by calling it once per molality. --suffix labels a second set of
-replicates of the same system (different seeds); it does not change the setup.
+The ion .sdf files the dispatcher needs are copied next to them. A series of molalities (FBP) is built by
+calling it once per molality. --suffix labels a second set of replicates of the same system (different seeds);
+it does not change the setup. Salts of two univalent ions only (NaCl, CsBr, NH4NO3 so far).
 
-Protocol (1:1 salts only for now)
+Protocol
   * The central third of Lz (CENTRAL_FRACTION) holds the ions. N is set by FBP: N pairs in the central volume give
     the target molality there. HP uses the SAME N, and its k is solved so the CENTRE reaches the target
     (its tails may leave the central part).
-  * Barostat 1.01325 bar (pressure "option A"): the box-average lateral pressure is the barostat's, so
-    the local pressure is  P(z) = P_baro + Pi(z) - <Pi>.  The reservoirs are therefore below 1 bar, and
-    water counts use the density at the local pressure. The shared structure uses <Pi> = f Pi(target)
-    (exact for FBP's flat profile).
-  * Volume model: solution volume = water volume (compressibility kappa) + pairs * v_salt (constant).
+  * The water regions are held at atmospheric pressure. The barostat sets the box-average lateral pressure, which
+    is the water-region pressure plus the mean restraint pressure <Pi>, so the barostat is set to
+    1.01325 bar + <Pi> (different for HP and FBP; both are written to the salt data file and the plan passes the right
+    one to the dispatcher). Local pressure is P(z) = 1.01325 bar + Pi(z), and water counts use the density there.
+  * Volume model: solution volume = water volume (compressibility kappa) + pairs * v_salt. v_salt is the
+    effective volume of the salt in the SIMULATED solution when it has been measured (Setup/data/), otherwise the
+    experimental value with a warning.
   * Force balance for HP:  dPi/dz = -nu c(z) k (z - z0),  with  Pi = nu m phi(m) M_w R T / V_w.
 
 Experimental osmotic coefficients: Benchmark/experimental.py (Hamer & Wu, then your files in
 literature_references/). If neither covers the salt, temperature and molality, the setup WARNS, says how
 to add data, and continues with a labelled backup (ideal ions, phi = 1). Nothing is extrapolated.
-A missing salt volume also uses a generic backup with a warning. Water properties are stored for TIP3P at
-298.15 K only: for another temperature give --water-properties, otherwise the setup stops.
-It can only pack NaCl so far.
+Water properties are stored for TIP3P at 298.15 K only: for another temperature give --water-properties,
+otherwise the setup stops.
 """
 import argparse
 import json
@@ -56,24 +58,30 @@ M_WATER = 18.01528              # g/mol
 P_BARO = 1.01325                # bar
 K_FBP_WALL = 4184.0             # kJ/mol/nm^2
 CENTRAL_FRACTION = 1 / 3        # the ions occupy the central third of the box
-PROTOCOL = "box_setup v1 (2026-12-01)"
+PROTOCOL = "box_setup v2 (2026-12-01)"
+WATER_MODEL = "TIP3P"
+FORCE_FIELD = "openff-2.3.0"
+HERE = Path(__file__).resolve().parent
+DEFAULT_TEMPLATES = HERE / "templates"
+DEFAULT_REFERENCE = HERE.parent / "Analysis/HP_analysis/salt_data/salt_reference.py"
+SIMULATED_VOLUMES = HERE / "data" / "simulated_salt_volumes.json"
+RHO_WATER_25C = 0.99705         # kg/L, real water (experimental apparent molar volumes)
 
 # TIP3P water, 298.15 K, 1.01325 bar: this project's PURE_WATER_TIP3P runs (4 x 20 ns)
 WATER = {"TIP3P": dict(density_g_cm3=0.98572, number_density_nm3=32.950, kappa_per_bar=5.73e-5,
                        temperature_K=298.15, source="PURE_WATER_TIP3P, code 55d94d327e7cd70f")}
 
-# effective volume per ion pair (cm^3/mol)
-SALT_VOLUME = {"NaCl": dict(v=20.3, source="apparent molar volume at 3.5 m from salt_reference.py "
-                                           "density (that file's density source is not traced)")}
-GENERIC_VOLUME = 38.0           # median over 22 1:1 salts of salt_reference.py
-IONS = {"NaCl": ("Na", "Cl")}
+GENERIC_VOLUME = 38.0           # median over 22 1:1 salts of salt_reference.py (apparent molar volume, cm^3/mol)
+# ion template names (Setup/templates/<name>.pdb and .sdf): salts of two univalent ions
+IONS = {"NaCl": ("na", "cl"), "CsBr": ("cs", "br"), "NH4NO3": ("nh4", "no3")}
 
 
 # ---------------------------------------------------------------------------
 # salt and water relations
 # ---------------------------------------------------------------------------
 class Model:
-    """Pi(m) and c(m, gauge pressure) for one salt in one water model."""
+    """Pi(m) and c(m, gauge pressure) for one salt in one water model. Gauge pressure is measured from the
+    water regions, which are at atmospheric pressure."""
 
     def __init__(self, water, v_salt_cm3, phi=None, temperature=298.15, nu=2, m_max=6.0):
         self.n_w = water["number_density_nm3"]
@@ -91,11 +99,11 @@ class Model:
         return np.interp(m, self.m, self.pi)
 
     def concentration(self, m, gauge_bar):
-        """mol/L at molality m where the local pressure is P_baro + gauge_bar."""
+        """mol/L at molality m where the local pressure is atmospheric + gauge_bar."""
         water_cm3 = 1000 / M_WATER * self.v_water / (1 + self.kappa * np.asarray(gauge_bar))
         return 1000 * np.asarray(m) / (water_cm3 + np.asarray(m) * self.v_salt)
 
-    def profile(self, m_center, k, half_box, mean_pi, n=3000):
+    def profile(self, m_center, k, half_box, n=3000):
         """z (nm), c (mol/L), Pi (bar) from the centre outwards. k in kJ/mol/nm^2."""
         z = np.linspace(0.0, half_box, n + 1)
         pi = np.zeros_like(z)
@@ -103,7 +111,7 @@ class Model:
 
         def slope(pressure, height):            # bar per nm
             m = np.interp(max(pressure, 0.0), self.pi, self.m)
-            c = self.concentration(m, pressure - mean_pi)
+            c = self.concentration(m, pressure)
             return -self.nu * c * 1000 * k * 1000 * height * 1e9 / 1e5 * 1e-9
 
         for i in range(1, len(z)):
@@ -111,18 +119,12 @@ class Model:
             mid = pi[i - 1] + h / 2 * slope(pi[i - 1], z[i - 1])
             pi[i] = max(pi[i - 1] + h * slope(mid, z[i - 1] + h / 2), 0.0)
         m_z = np.interp(pi, self.pi, self.m)
-        return z, self.concentration(m_z, pi - mean_pi), pi
+        return z, self.concentration(m_z, pi), pi
 
     def hp_profile(self, m_center, k, half_box):
-        """Profile with its own <Pi> solved self-consistently."""
-        mean = 50.0
-        for _ in range(30):
-            z, c, pi = self.profile(m_center, k, half_box, mean)
-            new = trapezoid(pi, z) / half_box
-            if abs(new - mean) < 1e-3:
-                break
-            mean = new
-        return z, c, pi, new
+        """z, c, Pi and the mean restraint pressure <Pi> over the box."""
+        z, c, pi = self.profile(m_center, k, half_box)
+        return z, c, pi, trapezoid(pi, z) / half_box
 
 
 def molality_key(molality):
@@ -137,7 +139,7 @@ def pairs_in(z, c, area):
 
 
 # ---------------------------------------------------------------------------
-# the two designs / predictions
+# the design and its predictions
 # ---------------------------------------------------------------------------
 def design(model, box, molality):
     fraction = CENTRAL_FRACTION
@@ -145,9 +147,8 @@ def design(model, box, molality):
     area, half = lx * ly, lz / 2
     v_center, v_outer = fraction * area * lz, (1 - fraction) * area * lz
     pi_target = float(model.pressure(molality))
-    mean_fbp = fraction * pi_target
-    n_center = model.n_w * (1 + model.kappa * (pi_target - mean_fbp))
-    n_outer = model.n_w * (1 - model.kappa * mean_fbp)
+    n_center = model.n_w * (1 + model.kappa * pi_target)          # central third: atmospheric + Pi
+    n_outer = model.n_w                                            # water regions: atmospheric
     a = molality * M_WATER / 1000
     v_pair = model.v_salt / (NA24 * 1000)                         # nm^3
     water_center = n_center * v_center / (1 + a * v_pair * n_center)
@@ -155,39 +156,44 @@ def design(model, box, molality):
     water_outer = n_outer * v_outer
     k = brentq(lambda k_: pairs_in(*model.hp_profile(molality, k_, half)[:2], area) - n_pairs, 0.05, 20,
                xtol=1e-6)
+    mean_hp = model.hp_profile(molality, k, half)[3]
     return dict(n_pairs=n_pairs, n_water_center=int(round(water_center)),
                 n_water_outer=int(round(water_outer)),
                 n_water=int(round(water_center)) + int(round(water_outer)),
                 k_HP=float(k), delta_z_FBP=fraction * half, pi_target_bar=pi_target,
+                mean_pi_HP_bar=float(mean_hp), mean_pi_FBP_bar=float(fraction * pi_target),
+                barostat_bar_HP=float(P_BARO + mean_hp), barostat_bar_FBP=float(P_BARO + fraction * pi_target),
                 realised_molality=molality * n_pairs / (a * water_center))
 
 
 def predict(model, box, molality_guess, n_pairs, n_water, restraint, k=None, delta_z=None):
-    """What a (n_pairs, n_water, restraint) setup should give: equilibrated area, centre molality,
-    reservoir pressure and density, ions in the central third, salt where the outer 1 nm starts."""
+    """What a (n_pairs, n_water, restraint) setup should give with the barostat set as designed: equilibrated
+    area, centre molality, mean restraint pressure, ions in the central third, salt where the outer 1 nm starts."""
     lz = box[2]
     half = lz / 2
-    # the average gauge pressure is zero, so the compression terms cancel in the total volume
-    area = (n_pairs * model.v_salt / (NA24 * 1000) + n_water / model.n_w) / lz
-
-    def hp(m_center):
-        return model.hp_profile(m_center, k, half)
-
-    if restraint == "HP":
-        m_center = brentq(lambda m: pairs_in(*hp(m)[:2], area) - n_pairs, 0.05, model.m[-1], xtol=1e-6)
-        z, c, _, mean = hp(m_center)
-        third = trapezoid(c[z <= lz / 6], z[z <= lz / 6]) / trapezoid(c, z)
-        salt_1nm = float(np.interp(half - 1, z, c))
-    else:                                       # flat bottom: uniform inside +/- delta_z (hard walls)
-        fraction = delta_z / half
-        c_flat = n_pairs / (2 * delta_z * area * NA24)
-        m_center = brentq(lambda m: model.concentration(m, (1 - fraction) * model.pressure(m)) - c_flat,
-                          1e-4, model.m[-1])
-        mean = fraction * float(model.pressure(m_center))
-        third, salt_1nm = min(1.0, (lz / 6) / delta_z), 0.0
+    v_pair = model.v_salt / (NA24 * 1000)
+    mean = 0.0
+    for _ in range(6):                  # the area depends on the mean restraint pressure, which depends on the area
+        area = (n_pairs * v_pair + n_water / (model.n_w * (1 + model.kappa * mean))) / lz
+        if restraint == "HP":
+            m_center = brentq(lambda m: pairs_in(*model.hp_profile(m, k, half)[:2], area) - n_pairs,
+                              0.05, model.m[-1], xtol=1e-6)
+            z, c, _, new = model.hp_profile(m_center, k, half)
+            third = trapezoid(c[z <= lz / 6], z[z <= lz / 6]) / trapezoid(c, z)
+            salt_1nm = float(np.interp(half - 1, z, c))
+        else:                           # flat bottom: uniform inside +/- delta_z (hard walls)
+            fraction = delta_z / half
+            c_flat = n_pairs / (2 * delta_z * area * NA24)
+            m_center = brentq(lambda m: model.concentration(m, model.pressure(m)) - c_flat, 1e-4, model.m[-1])
+            new = fraction * float(model.pressure(m_center))
+            third, salt_1nm = min(1.0, (lz / 6) / delta_z), 0.0
+        if abs(new - mean) < 0.05:
+            mean = new
+            break
+        mean = new
     return dict(area_nm2=float(area), centre_molality=float(m_center),
-                reservoir_pressure_bar=float(P_BARO - mean),
-                reservoir_density_g_cm3=None, mean_pi_bar=float(mean),
+                reservoir_pressure_bar=float(P_BARO), reservoir_density_g_cm3=None,
+                mean_pi_bar=float(mean), barostat_bar=float(P_BARO + mean),
                 ions_in_central_third=float(third), salt_at_outer_1nm_mM=1000 * salt_1nm)
 
 
@@ -197,7 +203,40 @@ def with_density(prediction, water):
     return prediction
 
 
-def salt_inputs(salt, molality, temperature=298.15, references=None):
+# ---------------------------------------------------------------------------
+# salt volume
+# ---------------------------------------------------------------------------
+def load_reference(path=None):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_salt_reference", path or DEFAULT_REFERENCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def simulated_volume(salt, molality, temperature):
+    """(cm^3/mol, source) from measurements in this project's simulations, or None. Never extrapolated."""
+    for entry in json.loads(SIMULATED_VOLUMES.read_text())["entries"]:
+        if ((entry["salt"], entry["water_model"], entry["force_field"]) == (salt, WATER_MODEL, FORCE_FIELD)
+                and abs(entry["temperature_K"] - temperature) < 0.01):
+            m = entry["molality"]
+            if m[0] - 1e-9 <= molality <= m[-1] + 1e-9:
+                return float(np.interp(molality, m, entry["volume_cm3_mol"])), entry["source"]
+    return None
+
+
+def experimental_volume(salt, molality, temperature, reference):
+    """Apparent molar volume (cm^3/mol) from the experimental density table (25 C only), or None."""
+    if abs(temperature - 298.15) > 0.01 or salt not in reference.MOLAR_MASS:
+        return None
+    rows = sorted((float(r["molality"]), float(r["density"])) for r in reference.SALT_REFERENCE if r["salt"] == salt)
+    if len(rows) < 2 or not rows[0][0] <= molality <= rows[-1][0]:
+        return None
+    rho = float(np.interp(molality, [r[0] for r in rows], [r[1] for r in rows]))
+    return reference.MOLAR_MASS[salt] / rho - 1000 * (rho - RHO_WATER_25C) / (molality * rho * RHO_WATER_25C)
+
+
+def salt_inputs(salt, molality, temperature=298.15, references=None, reference=None):
     """dict(phi, v_salt, m_max, sources, warnings, backup). Backups are announced, never silent.
 
     phi is None when no experimental data cover the target (ideal-ion backup). m_max is the highest
@@ -215,14 +254,27 @@ def salt_inputs(salt, molality, temperature=298.15, references=None):
         sources["osmotic_coefficient"] = found["source"]
         # a user table may end at the target: the 5 % margin is only for the numerical solvers
         m_max = found["m_max"] if found["source"].startswith("Hamer") else 1.05 * found["m_max"]
-    if salt in SALT_VOLUME:
-        v = SALT_VOLUME[salt]["v"]
-        sources["salt_volume"] = SALT_VOLUME[salt]["source"]
+
+    measured = simulated_volume(salt, molality, temperature)
+    if measured is not None:
+        v, sources["salt_volume"] = measured
     else:
-        v = GENERIC_VOLUME
-        sources["salt_volume"] = f"BACKUP: generic {GENERIC_VOLUME} cm^3/mol"
-        warnings.append(f"APPROXIMATION: no salt volume stored for {salt}; using the generic "
-                        f"{GENERIC_VOLUME} cm^3/mol. Ion and water counts may be off by several percent.")
+        experimental = experimental_volume(salt, molality, temperature, load_reference(reference))
+        if experimental is not None:
+            v = experimental
+            sources["salt_volume"] = (f"EXPERIMENTAL (apparent molar volume at {molality:g} mol/kg from the density table "
+                                      f"of salt_reference.py, source not traced); not measured in simulations")
+            warnings.append(f"EXPERIMENTAL SALT VOLUME ({v:.1f} cm^3/mol) for {salt} at {molality:g} mol/kg: the "
+                            "simulated salt volume has not been measured for this salt, water model and force "
+                            "field. For NaCl in TIP3P it was 14% below experiment, which put about 1% too few "
+                            "waters in the central third. Add a measurement to Setup/data/simulated_salt_volumes.json "
+                            "after the first runs.")
+        else:
+            v = GENERIC_VOLUME
+            sources["salt_volume"] = f"BACKUP: generic {GENERIC_VOLUME} cm^3/mol"
+            warnings.append(f"APPROXIMATION: no salt volume available for {salt} at {molality:g} mol/kg, {temperature} K; "
+                            f"using the generic {GENERIC_VOLUME} cm^3/mol. Ion and water counts may be off by "
+                            "several percent.")
     return dict(phi=phi, v_salt=v, m_max=m_max, sources=sources, warnings=warnings,
                 backup=found["phi"] is None)
 
@@ -260,7 +312,8 @@ def write_salt_data(path, reference, salt, box, molality, d, temperature, inputs
                     temperature=temperature, reference_temperature=298.15, k_HP=d["k_HP"],
                     delta_z_FBP=d["delta_z_FBP"], k_FBP_wall=K_FBP_WALL, z_center=lz / 2,
                     molal_factor=mass_water / (lx * ly * lz * 1e-24), protocol=PROTOCOL,
-                    designed_molality=molality)
+                    designed_molality=molality, reservoir_bar=P_BARO,
+                    barostat_bar_HP=d["barostat_bar_HP"], barostat_bar_FBP=d["barostat_bar_FBP"])
     densities = {float(r["molality"]): float(r["density"]) for r in ref.SALT_REFERENCE if r["salt"] == salt}
     molalities = sorted(set(densities) | (set() if any(abs(x - molality) < 1e-6 for x in densities)
                                           else {float(molality)}))
@@ -282,7 +335,8 @@ Designed for {salt} at {molality} mol/kg ONLY: water count and ion count belong 
 Rows with num_particles = 0 are kept for the experimental comparison curve and cannot be simulated.
 `osmotic_coefficient`: molal, from Benchmark/experimental.py (Hamer & Wu or your literature_references
 files); None where unavailable. `density` is from salt_reference.py (its source is not traced), None if
-that file has no row. SETUP_EXPERIMENTAL records what the box was designed with.
+that file has no row. SETUP_EXPERIMENTAL records what the box was designed with. BOX["barostat_bar_HP"] and
+["barostat_bar_FBP"] are the barostat pressures that hold the water regions at atmospheric pressure.
 """
 from dataclasses import dataclass
 
@@ -323,7 +377,7 @@ salt_infos = {rows!r}
     path.write_text(text)
 
 
-def packmol_input(templates, output, box, d, seed, margin=0.5, tolerance=2.0):
+def packmol_input(templates, output, box, d, ions, seed, margin=0.5, tolerance=2.0):
     fraction = CENTRAL_FRACTION
     lx, ly, lz = (10 * x for x in box)                           # Angstrom
     low, high = lz / 2 * (1 - fraction), lz / 2 * (1 + fraction)
@@ -331,8 +385,8 @@ def packmol_input(templates, output, box, d, seed, margin=0.5, tolerance=2.0):
     blocks = [("water.pdb", below, margin, low),
               ("water.pdb", d["n_water_center"], low, high),
               ("water.pdb", d["n_water_outer"] - below, high, lz - margin),
-              ("na.pdb", d["n_pairs"], low + margin, high - margin),     # inside the FBP walls
-              ("cl.pdb", d["n_pairs"], low + margin, high - margin)]
+              (f"{ions[0]}.pdb", d["n_pairs"], low + margin, high - margin),     # inside the FBP walls
+              (f"{ions[1]}.pdb", d["n_pairs"], low + margin, high - margin)]
     text = f"tolerance {tolerance}\nfiletype pdb\nseed {seed}\noutput {output}\n"
     for name, number, z0, z1 in blocks:
         text += (f"\nstructure {templates / name}\n  number {number}\n"
@@ -341,15 +395,15 @@ def packmol_input(templates, output, box, d, seed, margin=0.5, tolerance=2.0):
     return text
 
 
-def build_structure(templates, path, box, d, seed):
+def build_structure(templates, path, box, d, ions, seed):
     packmol = shutil.which("packmol")
     if packmol is None:
         raise SystemExit("packmol not found: activate the polymerist-osmocoeff environment")
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        for name in ("water.pdb", "na.pdb", "cl.pdb"):
+        for name in ("water.pdb", f"{ions[0]}.pdb", f"{ions[1]}.pdb"):
             shutil.copy(templates / name, folder / name)
-        (folder / "pack.inp").write_text(packmol_input(Path("."), "packed.pdb", box, d, seed))
+        (folder / "pack.inp").write_text(packmol_input(Path("."), "packed.pdb", box, d, ions, seed))
         with open(folder / "pack.inp") as stdin:
             run = subprocess.run([packmol], stdin=stdin, cwd=folder, capture_output=True, text=True,
                                  timeout=3600)
@@ -372,19 +426,19 @@ def main(argv=None):
     parser.add_argument("--temperature", type=float, default=298.15)
     parser.add_argument("--water-properties", type=Path, help="needed away from 298.15 K")
     parser.add_argument("--literature-dir", type=Path, help="default: <repository>/literature_references")
-    parser.add_argument("--templates", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parents[1]
-                        / "Analysis/HP_analysis/salt_data/salt_reference.py")
+    parser.add_argument("--templates", type=Path, default=DEFAULT_TEMPLATES, help="default: Setup/templates")
+    parser.add_argument("--reference", type=Path, default=DEFAULT_REFERENCE)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    inputs = salt_inputs(args.salt, args.molality, args.temperature, args.literature_dir)
+    inputs = salt_inputs(args.salt, args.molality, args.temperature, args.literature_dir, args.reference)
     for text in inputs["warnings"]:
         print("WARNING:", text, file=sys.stderr)
     water = water_properties(args.temperature, args.water_properties)
     if args.salt not in IONS:
         raise SystemExit(f"STOPPED: this setup can only pack {sorted(IONS)} (salts of two univalent ions); "
-                         f"it cannot build {args.salt} yet, with or without experimental data.")
+                         f"it cannot build {args.salt} yet, with or without experimental data. Other salts need the "
+                         f"ion counts, the packing and the simulation code extended, and ion parameters in the force field.")
     model = Model(water, inputs["v_salt"], inputs["phi"], temperature=args.temperature, m_max=inputs["m_max"])
     d = design(model, args.box, args.molality)
 
@@ -400,8 +454,13 @@ def main(argv=None):
 
     write_salt_data(salt_data, args.reference, args.salt, args.box, args.molality, d, args.temperature,
                     inputs, args.literature_dir)
+    ions = IONS[args.salt]
+    for ion in ions:                     # the dispatcher reads <ion>.sdf from the structures folder
+        target = args.out / f"{ion}.sdf"
+        if not target.exists():
+            shutil.copy(args.templates / f"{ion}.sdf", target)
     for r, path in enumerate(names):
-        build_structure(args.templates.resolve(), path, args.box, d, args.seed0 + r)
+        build_structure(args.templates.resolve(), path, args.box, d, ions, args.seed0 + r)
         print("wrote", path.name, flush=True)
 
     predictions = {
@@ -410,7 +469,8 @@ def main(argv=None):
         for kind in ("HP", "FBP")}
     record = dict(protocol=PROTOCOL, written=datetime.now().isoformat(timespec="seconds"),
                   box_nm=args.box, salt=args.salt, molality=args.molality,
-                  central_fraction=CENTRAL_FRACTION, pressure_option="A: barostat 1.01325 bar",
+                  central_fraction=CENTRAL_FRACTION, pressure=dict(water_regions_bar=P_BARO, barostat_bar_HP=d["barostat_bar_HP"], barostat_bar_FBP=d["barostat_bar_FBP"],
+                                note="barostat = 1.01325 bar + mean restraint pressure, so the water regions sit at atmospheric pressure"),
                   water=water, temperature_K=args.temperature, v_salt_cm3_mol=inputs["v_salt"],
                   sources=inputs["sources"], warnings=inputs["warnings"], experimental_backup=inputs["backup"],
                   design=d,

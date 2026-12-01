@@ -1,5 +1,6 @@
 """Checks of the setup protocol (box_setup.py). Run:  python -m pytest Setup/test_box_setup.py -q"""
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def test_water_molar_volume_matches_density():
 def test_dilute_ideal_profile_is_the_exact_gaussian():
     model = ts.Model(dict(WATER, kappa_per_bar=0.0), 0.0)
     k = 0.7
-    z, c, _ = model.profile(0.005, k, 7.2, mean_pi=0.0)
+    z, c, _ = model.profile(0.005, k, 7.2)
     exact = np.exp(-k * z ** 2 / (2 * ts.R * 298.15 / 1000))
     sel = z < 5
     np.testing.assert_allclose(c[sel] / c[0], exact[sel], rtol=2e-4)
@@ -43,12 +44,69 @@ def test_design_gives_target_in_both_methods_with_the_same_n():
     assert d["n_pairs"] == round(3.5 * ts.M_WATER / 1000 * d["n_water_center"])
 
 
-def test_option_a_reservoir_is_below_one_bar_by_the_mean_osmotic_pressure():
+def test_water_regions_are_atmospheric_and_the_barostat_adds_the_mean_restraint_pressure():
     model = nacl()
     d = ts.design(model, BOX, 3.5)
-    p = ts.predict(model, BOX, 3.5, d["n_pairs"], d["n_water"], "FBP", delta_z=d["delta_z_FBP"])
-    assert p["reservoir_pressure_bar"] == pytest.approx(ts.P_BARO - p["mean_pi_bar"])
-    assert p["mean_pi_bar"] == pytest.approx(model.pressure(p["centre_molality"]) / 3, rel=1e-6)
+    assert d["mean_pi_FBP_bar"] == pytest.approx(model.pressure(3.5) / 3, rel=1e-6)
+    assert d["barostat_bar_FBP"] == pytest.approx(ts.P_BARO + d["mean_pi_FBP_bar"])
+    assert d["barostat_bar_HP"] == pytest.approx(ts.P_BARO + d["mean_pi_HP_bar"])
+    assert 30 < d["mean_pi_HP_bar"] < d["pi_target_bar"] / 2        # the HP profile falls off, FBP's is flat
+    for kind in ("HP", "FBP"):
+        p = ts.with_density(ts.predict(model, BOX, 3.5, d["n_pairs"], d["n_water"], kind, k=d["k_HP"],
+                                       delta_z=d["delta_z_FBP"]), WATER)
+        assert p["reservoir_pressure_bar"] == pytest.approx(ts.P_BARO)
+        assert p["reservoir_density_g_cm3"] == pytest.approx(WATER["density_g_cm3"])
+        assert p["barostat_bar"] == pytest.approx(ts.P_BARO + p["mean_pi_bar"])
+        assert p["barostat_bar"] == pytest.approx(d[f"barostat_bar_{kind}"], abs=2.0)    # the design is self-consistent
+
+
+def test_the_simulated_salt_volume_is_used_when_measured_and_never_extrapolated(tmp_path):
+    got = ts.salt_inputs("NaCl", 3.5, references=tmp_path)
+    assert 17.2 < got["v_salt"] < 17.6 and got["sources"]["salt_volume"].startswith("SIMULATED")
+    assert got["warnings"] == []
+    for molality in (0.5, 4.0):                                       # outside the measured range
+        outside = ts.salt_inputs("NaCl", molality, references=tmp_path)
+        assert outside["sources"]["salt_volume"].startswith("EXPERIMENTAL")
+        assert any("EXPERIMENTAL SALT VOLUME" in w for w in outside["warnings"])
+    warm = ts.salt_inputs("NaCl", 3.5, 310.0, tmp_path)                # measured at 298.15 K only
+    assert warm["sources"]["salt_volume"].startswith("BACKUP: generic")
+
+
+def test_experimental_volume_matches_the_apparent_molar_volume_of_the_density_table():
+    reference = ts.load_reference()
+    assert ts.experimental_volume("NaCl", 3.5, 298.15, reference) == pytest.approx(20.26, abs=0.05)
+    assert ts.experimental_volume("NaCl", 3.5, 310.0, reference) is None          # 25 C table only
+    assert ts.experimental_volume("NaCl", 9.0, 298.15, reference) is None         # outside the table
+
+
+@pytest.mark.parametrize("salt", ["CsBr", "NH4NO3"])
+def test_other_univalent_salts_get_experimental_data_and_a_design(salt, tmp_path):
+    got = ts.salt_inputs(salt, 3.5, references=tmp_path)
+    assert got["phi"] is not None and not got["backup"]                  # Hamer & Wu covers them
+    assert any("EXPERIMENTAL SALT VOLUME" in w for w in got["warnings"])
+    phi, ions = got["phi"], ts.IONS[salt]
+    d = ts.design(ts.Model(WATER, got["v_salt"], phi, m_max=got["m_max"]), BOX, 3.5)
+    assert d["n_pairs"] > 150 and d["barostat_bar_FBP"] > ts.P_BARO
+    for name in ions:
+        for kind in ("pdb", "sdf"):
+            assert (Path(ts.DEFAULT_TEMPLATES) / f"{name}.{kind}").stat().st_size > 0
+
+
+@pytest.mark.skipif(shutil.which("packmol") is None, reason="packmol not found")
+@pytest.mark.parametrize("salt, residues", [("NaCl", {"NA", "CL"}), ("CsBr", {"CS", "BR"}), ("NH4NO3", {"NH4", "NO3"})])
+def test_a_small_box_is_built_for_every_supported_salt(salt, residues, tmp_path):
+    ts.main(["--box", "2.4", "2.4", "7.2", "--salt", salt, "--molality", "1.0", "--replicates", "1",
+             "--out", str(tmp_path)])
+    name = salt.lower()
+    pdb = (tmp_path / f"{name}_1m_r0.pdb").read_text().splitlines()
+    found = {line[17:20].strip() for line in pdb if line.startswith(("ATOM", "HETATM"))}
+    assert residues <= found
+    assert (tmp_path / f"salt_data_24x24x72_1m.py").exists() and (tmp_path / f"design_24x24x72_{salt}_1m.json").exists()
+    for ion in ts.IONS[salt]:
+        assert (tmp_path / f"{ion}.sdf").stat().st_size > 0
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        ts.main(["--box", "2.4", "2.4", "7.2", "--salt", salt, "--molality", "1.0", "--replicates", "1",
+                 "--out", str(tmp_path)])
 
 
 def test_missing_data_warns_with_instructions_and_uses_a_labelled_backup(tmp_path):
@@ -79,7 +137,7 @@ def test_no_water_properties_stops_with_instructions():
 
 def test_salt_data_takes_experimental_values_only_from_the_benchmark(tmp_path):
     reference = Path(__file__).resolve().parents[1] / "Analysis/HP_analysis/salt_data/salt_reference.py"
-    design = dict(n_pairs=216, n_water=10690, k_HP=0.8, delta_z_FBP=2.4)
+    design = dict(n_pairs=216, n_water=10690, k_HP=0.8, delta_z_FBP=2.4, barostat_bar_HP=58.6, barostat_bar_FBP=62.6)
     for name, molality, expected in [("a.py", 3.5, 1.080), ("b.py", 6.5, None)]:
         inputs = ts.salt_inputs("NaCl", molality, references=tmp_path)
         ts.write_salt_data(tmp_path / name, reference, "NaCl", BOX, molality, design, 298.15, inputs, tmp_path)

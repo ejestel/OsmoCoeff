@@ -1,0 +1,16 @@
+{
+  "about": "Effective volume of the salt in SIMULATED solutions (apparent molar volume, cm^3/mol), measured in this project's runs. The setup uses it instead of the experimental value, because the simulated salt occupies less volume. Add entries only from measurements, with their source.",
+  "entries": [
+    {
+      "salt": "NaCl",
+      "water_model": "TIP3P",
+      "force_field": "openff-2.3.0",
+      "temperature_K": 298.15,
+      "molality": [1.0, 2.0, 3.0, 3.42, 3.575],
+      "volume_cm3_mol": [13.7, 15.4, 17.0, 17.28, 17.57],
+      "uncertainty_cm3_mol": 0.5,
+      "source": "SIMULATED, measured 2026-12-01. 1 to 3 mol/kg: apparent molar volume from the HP density fits of the 14.4 nm runs (both setups agree within 0.1). 3.42 and 3.575 mol/kg: directly from the flat region of the FBP boxes (default setup and original protocol), water compressibility 5.73e-5/bar. Experiment gives 18.5, 19.3, 20.0 and 20.3 (3.5) cm^3/mol. See Setup/SETUP_DECISIONS.md.",
+      "measured": "2026-12-01"
+    }
+  ]
+}
