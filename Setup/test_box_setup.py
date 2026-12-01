@@ -1,4 +1,4 @@
-"""Checks of the thirds setup's physics. Run:  python -m pytest Setup/test_thirds_setup.py -q"""
+"""Checks of the setup protocol (box_setup.py). Run:  python -m pytest Setup/test_box_setup.py -q"""
 import importlib.util
 import sys
 from pathlib import Path
@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import thirds_setup as ts  # noqa: E402
+import box_setup as ts  # noqa: E402
 
 WATER = ts.WATER["TIP3P"]
 BOX = (4.8, 4.8, 14.4)
@@ -92,3 +92,17 @@ def test_salt_data_takes_experimental_values_only_from_the_benchmark(tmp_path):
         assert module.SETUP_EXPERIMENTAL["backup"] == (expected is None)
         first = {e["molality"]: e["osmotic_coefficient"] for e in module.salt_infos}
         assert first[0.1] == 0.933                                   # Hamer & Wu, not salt_reference.py
+
+
+def test_molality_key_matches_the_dispatcher():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Simulate"))
+    import osmotic_dispatch as dispatch
+    for m in (0.1, 0.5, 1.0, 1.4, 2.0, 2.5, 3.0, 3.5, 4.0):
+        assert ts.molality_key(m) == dispatch.format_molality(m), m
+
+
+def test_the_ions_always_occupy_the_central_third_and_it_is_not_an_option():
+    assert ts.CENTRAL_FRACTION == pytest.approx(1 / 3)
+    assert ts.design(nacl(), BOX, 3.5)["delta_z_FBP"] == pytest.approx(BOX[2] / 6)
+    source = Path(ts.__file__).read_text()
+    assert "--central-fraction" not in source and 'default="th"' not in source

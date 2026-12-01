@@ -1,6 +1,6 @@
 # Setup
 
-**Simulation boxes:** the default protocol is [`thirds_setup.py`](thirds_setup.py). The decisions behind it, its results
+**Simulation boxes:** every box is built by [`box_setup.py`](box_setup.py), the only setup protocol. The decisions behind it, its results
 and the comparison with the literature are in [`SETUP_DECISIONS.md`](SETUP_DECISIONS.md).
 
 ## Environment setup

@@ -3,7 +3,7 @@ salt_reference.py
 =================
 Box-INDEPENDENT experimental reference data for aqueous electrolytes at 25 C.
 This is the only hand-maintained data file in the pipeline; everything else is
-generated from it by build_salt_data.py.
+generated from it by Setup/box_setup.py (the original protocol's builder is in history/).
 
 Contents
 --------
@@ -17,8 +17,8 @@ Contents
 
 Deliberately NOT here (all are derived, and belong to a box, not a salt):
   molarity        C = 1000*m*rho/(1000 + m*MM)   -> SaltData.molarity property
-  num_particles   depends on box volume         -> build_salt_data.py
-  k_HP, delta_z   depend on box geometry        -> build_salt_data.py
+  num_particles   depends on box volume         -> Setup/box_setup.py
+  k_HP, delta_z   depend on box geometry        -> Setup/box_setup.py
 
 Provenance / verification notes
 -------------------------------
@@ -43,7 +43,7 @@ KNOWN UNVERIFIED - do not trust without checking first:
   which no molar mass makes self-consistent. Either the identity or the density
   column is wrong there. MgCl -> MgCl2 IS confirmed.
 
-To add or correct data: edit THIS file, then re-run build_salt_data.py build
+To add or correct data: edit THIS file, then rebuild the boxes with Setup/box_setup.py.
 for every box.
 """
 

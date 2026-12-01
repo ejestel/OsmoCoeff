@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """
-Default setup protocol ("thirds"), adopted 2026-12-01 after a side-by-side comparison with the original
-protocol (Analysis/HP_analysis/salt_data/build_salt_data.py). The reasons and the results are in
-Setup/SETUP_DECISIONS.md.
+The setup protocol: how every simulation box is built (adopted 2026-12-01). It is the only protocol; a
+different setup would be a different program, kept in history/. The reasons, the results and the comparison
+with the literature are in Setup/SETUP_DECISIONS.md.
 
-    python Setup/thirds_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
-        --suffix th --templates <folder with water.pdb, na.pdb, cl.pdb> --out <runs>/structures
+    python Setup/box_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
+        --templates <folder with water.pdb, na.pdb, cl.pdb> --out <runs>/structures
 
-Writes a salt_data_<tag>_thirds.py that the dispatcher reads, one packmol structure per replicate,
-and a design .json with every input, where it came from, and the predictions.
+One call designs ONE molality (the water count depends on it). Writes, for box tag <tag> (e.g. 48x48x144) and
+molality key <mi> (3.5 -> 35, 0.1 -> 01):
+    salt_data_<tag>_<mi>m.py                     read by the dispatcher and the analyses
+    <salt>_<mi>m_<suffix>r<i>.pdb                one packmol structure per replicate
+    design_<tag>_<salt>_<mi>m.json               every input, where it came from, and the predictions
+A series of molalities (FBP) is built by calling it once per molality. --suffix labels a second set of
+replicates of the same system (different seeds); it does not change the setup.
 
 Protocol (1:1 salts only for now)
-  * The central fraction f of Lz holds the ions. N is set by FBP: N pairs in the central volume give
+  * The central third of Lz (CENTRAL_FRACTION) holds the ions. N is set by FBP: N pairs in the central volume give
     the target molality there. HP uses the SAME N, and its k is solved so the CENTRE reaches the target
     (its tails may leave the central part).
   * Barostat 1.01325 bar (pressure "option A"): the box-average lateral pressure is the barostat's, so
@@ -50,6 +55,8 @@ NA24 = NA * 1e-24               # (nm^-3) per (mol/L)
 M_WATER = 18.01528              # g/mol
 P_BARO = 1.01325                # bar
 K_FBP_WALL = 4184.0             # kJ/mol/nm^2
+CENTRAL_FRACTION = 1 / 3        # the ions occupy the central third of the box
+PROTOCOL = "box_setup v1 (2026-12-01)"
 
 # TIP3P water, 298.15 K, 1.01325 bar: this project's PURE_WATER_TIP3P runs (4 x 20 ns)
 WATER = {"TIP3P": dict(density_g_cm3=0.98572, number_density_nm3=32.950, kappa_per_bar=5.73e-5,
@@ -118,6 +125,13 @@ class Model:
         return z, c, pi, new
 
 
+def molality_key(molality):
+    """2.0 -> '2', 3.5 -> '35', 0.1 -> '01': the dispatcher's key for file names (osmotic_dispatch.format_molality)."""
+    if float(molality) % 1 == 0:
+        return str(int(molality))
+    return f"{molality:.1f}".replace(".", "")
+
+
 def pairs_in(z, c, area):
     return 2 * area * trapezoid(c, z) * NA24
 
@@ -125,7 +139,8 @@ def pairs_in(z, c, area):
 # ---------------------------------------------------------------------------
 # the two designs / predictions
 # ---------------------------------------------------------------------------
-def design(model, box, molality, fraction=1 / 3):
+def design(model, box, molality):
+    fraction = CENTRAL_FRACTION
     lx, ly, lz = box
     area, half = lx * ly, lz / 2
     v_center, v_outer = fraction * area * lz, (1 - fraction) * area * lz
@@ -233,7 +248,7 @@ def water_properties(temperature, path=None, model="TIP3P"):
 # files
 # ---------------------------------------------------------------------------
 def write_salt_data(path, reference, salt, box, molality, d, temperature, inputs=None, references=None):
-    """Same layout as build_salt_data.py output, so the dispatcher and analysis can read it."""
+    """Write the salt data file in the layout the dispatcher and the analyses read."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("_ref", reference)
     ref = importlib.util.module_from_spec(spec)
@@ -244,7 +259,7 @@ def write_salt_data(path, reference, salt, box, molality, d, temperature, inputs
                     volume_L=lx * ly * lz * 1e-24, n_water=d["n_water"], mass_water_kg=mass_water,
                     temperature=temperature, reference_temperature=298.15, k_HP=d["k_HP"],
                     delta_z_FBP=d["delta_z_FBP"], k_FBP_wall=K_FBP_WALL, z_center=lz / 2,
-                    molal_factor=mass_water / (lx * ly * lz * 1e-24), protocol="thirds",
+                    molal_factor=mass_water / (lx * ly * lz * 1e-24), protocol=PROTOCOL,
                     designed_molality=molality)
     densities = {float(r["molality"]): float(r["density"]) for r in ref.SALT_REFERENCE if r["salt"] == salt}
     molalities = sorted(set(densities) | (set() if any(abs(x - molality) < 1e-6 for x in densities)
@@ -261,7 +276,7 @@ def write_salt_data(path, reference, salt, box, molality, d, temperature, inputs
                  sources=inputs["sources"] if inputs else {},
                  warnings=inputs["warnings"] if inputs else [])
     text = f'''"""
-{path.name}  (generated by thirds_setup.py - "thirds" protocol, do not edit by hand)
+{path.name}  (generated by box_setup.py - do not edit by hand)
 
 Designed for {salt} at {molality} mol/kg ONLY: water count and ion count belong to that molality.
 Rows with num_particles = 0 are kept for the experimental comparison curve and cannot be simulated.
@@ -308,7 +323,8 @@ salt_infos = {rows!r}
     path.write_text(text)
 
 
-def packmol_input(templates, output, box, d, fraction, seed, margin=0.5, tolerance=2.0):
+def packmol_input(templates, output, box, d, seed, margin=0.5, tolerance=2.0):
+    fraction = CENTRAL_FRACTION
     lx, ly, lz = (10 * x for x in box)                           # Angstrom
     low, high = lz / 2 * (1 - fraction), lz / 2 * (1 + fraction)
     below = d["n_water_outer"] // 2
@@ -325,7 +341,7 @@ def packmol_input(templates, output, box, d, fraction, seed, margin=0.5, toleran
     return text
 
 
-def build_structure(templates, path, box, d, fraction, seed):
+def build_structure(templates, path, box, d, seed):
     packmol = shutil.which("packmol")
     if packmol is None:
         raise SystemExit("packmol not found: activate the polymerist-osmocoeff environment")
@@ -333,7 +349,7 @@ def build_structure(templates, path, box, d, fraction, seed):
         folder = Path(folder)
         for name in ("water.pdb", "na.pdb", "cl.pdb"):
             shutil.copy(templates / name, folder / name)
-        (folder / "pack.inp").write_text(packmol_input(Path("."), "packed.pdb", box, d, fraction, seed))
+        (folder / "pack.inp").write_text(packmol_input(Path("."), "packed.pdb", box, d, seed))
         with open(folder / "pack.inp") as stdin:
             run = subprocess.run([packmol], stdin=stdin, cwd=folder, capture_output=True, text=True,
                                  timeout=3600)
@@ -350,9 +366,8 @@ def main(argv=None):
     parser.add_argument("--box", nargs=3, type=float, required=True, metavar=("LX", "LY", "LZ"))
     parser.add_argument("--salt", required=True)
     parser.add_argument("--molality", type=float, required=True)
-    parser.add_argument("--central-fraction", type=float, default=1 / 3)
     parser.add_argument("--replicates", type=int, default=6)
-    parser.add_argument("--suffix", default="th")
+    parser.add_argument("--suffix", default="", help="label for a second set of replicates (new seeds)")
     parser.add_argument("--seed0", type=int, default=1000)
     parser.add_argument("--temperature", type=float, default=298.15)
     parser.add_argument("--water-properties", type=Path, help="needed away from 298.15 K")
@@ -371,35 +386,36 @@ def main(argv=None):
         raise SystemExit(f"STOPPED: this setup can only pack {sorted(IONS)} (salts of two univalent ions); "
                          f"it cannot build {args.salt} yet, with or without experimental data.")
     model = Model(water, inputs["v_salt"], inputs["phi"], temperature=args.temperature, m_max=inputs["m_max"])
-    d = design(model, args.box, args.molality, args.central_fraction)
+    d = design(model, args.box, args.molality)
 
     tag = f"{round(args.box[0] * 10)}x{round(args.box[1] * 10)}x{round(args.box[2] * 10)}"
     args.out.mkdir(parents=True, exist_ok=True)
-    salt_data = args.out / f"salt_data_{tag}_thirds.py"
-    mi = f"{args.molality:.1f}".replace(".", "")
+    mi = molality_key(args.molality)
+    salt_data = args.out / f"salt_data_{tag}_{mi}m.py"
     names = [args.out / f"{args.salt.lower()}_{mi}m_{args.suffix}r{r}.pdb" for r in range(args.replicates)]
-    existing = [p.name for p in [salt_data, *names] if p.exists()]
+    design_file = args.out / f"design_{tag}_{args.salt}_{mi}m.json"
+    existing = [p.name for p in [salt_data, design_file, *names] if p.exists()]
     if existing:
         raise SystemExit(f"refusing to overwrite: {existing}")
 
     write_salt_data(salt_data, args.reference, args.salt, args.box, args.molality, d, args.temperature,
                     inputs, args.literature_dir)
     for r, path in enumerate(names):
-        build_structure(args.templates.resolve(), path, args.box, d, args.central_fraction, args.seed0 + r)
+        build_structure(args.templates.resolve(), path, args.box, d, args.seed0 + r)
         print("wrote", path.name, flush=True)
 
     predictions = {
         kind: with_density(predict(model, args.box, args.molality, d["n_pairs"], d["n_water"], kind,
                                    k=d["k_HP"], delta_z=d["delta_z_FBP"]), water)
         for kind in ("HP", "FBP")}
-    record = dict(protocol="thirds", written=datetime.now().isoformat(timespec="seconds"),
+    record = dict(protocol=PROTOCOL, written=datetime.now().isoformat(timespec="seconds"),
                   box_nm=args.box, salt=args.salt, molality=args.molality,
-                  central_fraction=args.central_fraction, pressure_option="A: barostat 1.01325 bar",
+                  central_fraction=CENTRAL_FRACTION, pressure_option="A: barostat 1.01325 bar",
                   water=water, temperature_K=args.temperature, v_salt_cm3_mol=inputs["v_salt"],
                   sources=inputs["sources"], warnings=inputs["warnings"], experimental_backup=inputs["backup"],
                   design=d,
                   predictions=predictions, seeds=[args.seed0 + r for r in range(args.replicates)])
-    (args.out / f"design_{tag}_{args.salt}_{mi}m_thirds.json").write_text(json.dumps(record, indent=2))
+    design_file.write_text(json.dumps(record, indent=2))
     print(json.dumps(dict(design=d, predictions=predictions), indent=2))
 
 

@@ -1,12 +1,16 @@
 # Simulation setup: decisions and their reasons
 
 Notes for writing the methodology. Everything here is dated, and each number says where it comes from.
-Status of this file: written 2026-12-01, when the "thirds" protocol became the default.
+Status of this file: written 2026-12-01, when the setup described here became the **only** setup. Everything
+is now built this way; a different setup would be a different program, kept in `history/`, not an option.
+Files and folders made before the setup lost its working name "thirds" keep that word in their names
+(for example `HP_NaCl_TIP3P_144_thirds`, `salt_data_48x48x144_thirds.py`, structure suffix `th`), because the run
+records refer to them.
 
 **Contents**
 1. [What the setup has to achieve](#1-what-the-setup-has-to-achieve)
-2. [The two protocols](#2-the-two-protocols)
-3. [The "thirds" protocol in detail](#3-the-thirds-protocol-in-detail)
+2. [The original protocol and the setup](#2-the-original-protocol-and-the-setup)
+3. [The setup in detail](#3-the-setup-in-detail)
 4. [What the two protocols gave](#4-what-the-two-protocols-gave-14-4-nm-nacl-35-molkg-6-replicates-each)
 5. [Comparison with the literature](#5-comparison-with-the-literature)
 6. [Decision log](#6-decision-log)
@@ -37,14 +41,14 @@ Requirements chosen for this project:
 
 ---
 
-## 2. The two protocols
+## 2. The original protocol and the setup
 
 All other settings were the same: NaCl in TIP3P water (Sage 2.3.0, `tip3p.offxml` + `openff-2.3.0.offxml`),
 box 4.8 x 4.8 x 14.4 nm, 298.15 K, lateral barostat 1.01325 bar (box area free, `Lz` fixed),
 50 ps NVT + 5 ns NPT + 20 ns production, 2 fs time step, 6 replicates each.
 
 ### Original protocol (used by the first runs; now historical)
-Built by [`build_salt_data.py`](../Analysis/HP_analysis/salt_data/build_salt_data.py). The ideas, as written in that file:
+Built by `build_salt_data.py`, now in `<repo>/history/original_protocol/` (not in git). The ideas, as written in that file:
 
 - The whole box is filled with water at **55.5 mol/L**: 11089 waters in 4.8 x 4.8 x 14.4 nm.
 - The target is a whole-box molality: ions per kg of that water. Salt volume and non-ideal behaviour are ignored.
@@ -62,8 +66,8 @@ Consequences found when the runs were analysed (section 4):
 - FBP came out at **3.575 mol/kg**, 2.1% above the target.
 - HP's concentration within 0.5 nm of the centre came out at **3.29 mol/kg**, 6% below the target.
 
-### Thirds protocol (the default from 2026-12-01)
-Built by [`thirds_setup.py`](thirds_setup.py). Details are in section 3. In short:
+### The setup (the only protocol from 2026-12-01)
+Built by [`box_setup.py`](box_setup.py). Details are in section 3. In short:
 
 - The ions occupy the **central third** of the box (`delta_z = Lz/6`, **2.4 nm** here).
 - The number of ions is set so that **FBP reaches the target molality** in that third, using experimental data
@@ -71,7 +75,7 @@ Built by [`thirds_setup.py`](thirds_setup.py). Details are in section 3. In shor
 - HP uses the **same ion count**. Its restraint `k` is solved so that **the centre reaches the target**, even if
   the tails of the profile extend beyond the central third.
 
-| | Original | Thirds |
+| | Original | Setup |
 |---|---|---|
 | Ion pairs | 236 | **216** |
 | Waters | 11089 | 10690 (3428 central + 7262 outer) |
@@ -86,7 +90,7 @@ all differ. It does not isolate any single choice.
 
 ---
 
-## 3. The "thirds" protocol in detail
+## 3. The setup in detail
 
 ### Inputs
 Box size, salt, target molality, central fraction (default 1/3), temperature (default 298.15 K).
@@ -117,7 +121,7 @@ Box size, salt, target molality, central fraction (default 1/3), temperature (de
 same model for both protocols (Hamer and Wu coefficients, salt volume 20.3 cm^3/mol), so the original
 protocol's row is **not** what that protocol itself assumed. FBP assumes perfectly hard walls.
 
-| | HP original | HP thirds | FBP original | FBP thirds |
+| | HP original | HP setup | FBP original | FBP setup |
 |---|---|---|---|---|
 | Central molality (mol/kg; HP: at the centre) | 3.34 | 3.50 | 3.65 | 3.50 |
 | Box area (nm^2) | 23.92 | 23.04 | 23.92 | 23.04 |
@@ -157,7 +161,7 @@ centre of the box, `z0`, with periodic wrapping. "Replicates": mean ± standard 
 ### Results
 In brackets: what the model predicted beforehand (section 3).
 
-| | HP original | HP thirds | FBP original | FBP thirds |
+| | HP original | HP setup | FBP original | FBP setup |
 |---|---|---|---|---|
 | Central molality (mol/kg) | 3.294 ± 0.017 [3.31] | **3.464 ± 0.014** [3.47] | 3.575 ± 0.003 [3.65] | 3.420 ± 0.004 [3.50] |
 | Central molality, 2nd half - 1st half | +0.024 ± 0.036 | +0.042 ± 0.033 | +0.005 ± 0.008 | -0.009 ± 0.008 |
@@ -171,7 +175,7 @@ In brackets: what the model predicted beforehand (section 3).
 | Pressure in the water regions (bar, relative to atmospheric) | -61.4 ± 0.4 [-59] | -58.1 ± 0.3 [-56] | -63.0 ± 0.3 [-64] | -59.7 ± 0.3 [-60] |
 | FBP wall pressure (bar) | - | - | 189.8 ± 1.0 | 182.0 ± 1.0 |
 
-![Concentration profiles, original and thirds protocols](figures/protocol_comparison_profiles.png)
+![Concentration profiles, original protocol and setup](figures/protocol_comparison_profiles.png)
 
 *Figure: salt molality against distance from the centre of the box, averaged over 6 replicates (bands: standard
 error, mostly hidden by the lines), 0.05 nm bins, both halves of the box folded together. Left: HP. Right: FBP.
@@ -179,9 +183,9 @@ Dotted line: the 3.5 mol/kg target. Dashed line: 2.4 nm, the edge of the central
 2.43 nm).*
 
 ### Points to remember
-- **HP thirds reaches the target at the very centre** (3.494 ± 0.023 mol/kg in the first 0.2 nm). The |z| < 0.5 nm
+- **HP with the setup reaches the target at the very centre** (3.494 ± 0.023 mol/kg in the first 0.2 nm). The |z| < 0.5 nm
   average is lower because the profile falls off.
-- **FBP thirds is 2.3% below the target** (3.420). Measured pieces: about 1.4% because ions sit just beyond
+- **FBP with the setup is 2.3% below the target** (3.420). Measured pieces: about 1.4% because ions sit just beyond
   the soft walls (about 3 pairs, on average 20 pm past them, which is what `k = 4184` gives at 298.15 K),
   and about 0.7% because the central region holds more water than designed. The explanation for the extra
   water (the simulated solution being denser than the experimental data suggest) is **not tested**.
@@ -189,7 +193,7 @@ Dotted line: the 3.5 mol/kg target. Dashed line: 2.4 nm, the edge of the central
   each wall. The walls are as steep as in the previous project's FBP runs (concentration falls from 90% to 10% over
   about 0.07 nm).
 - No sign of drift: the second-half minus first-half differences are within about 1.3 standard errors of zero.
-- In molarity terms, thirds matches the experimental value: its box-average concentration
+- In molarity terms, the setup matches the experimental value: its box-average concentration
   (ion pairs / area / wall separation) is 3.256 mol/L, against 3.259 mol/L experimental at 3.5 mol/kg.
 - The model predicted the area and the pressure in the water regions within about 0.5% and 3 bar.
 - The previous project's FBP runs (20 replicates, water-oxygen charge -0.843 e) are **not** comparable: the
@@ -202,7 +206,7 @@ combined standard errors.** Water-region pressure is not fully corrected, so all
 HP, maximum-likelihood fit with 2 alpha terms, molal coefficient ± standard error between replicates
 (files in `<runs>/analysis/HP/`, `<runs>/history/original_protocol_144/analysis/HP/`):
 
-| mol/kg | Original | Thirds | Hamer and Wu |
+| mol/kg | Original | Setup | Hamer and Wu |
 |---|---|---|---|
 | 0.5 | 0.996 ± 0.008 | 0.988 ± 0.009 | 0.921 |
 | 1.0 | 1.020 ± 0.008 | 1.008 ± 0.008 | 0.936 |
@@ -211,10 +215,10 @@ HP, maximum-likelihood fit with 2 alpha terms, molal coefficient ± standard err
 | 3.5 | not reached | 1.072 ± 0.005 (5 replicates, end of the curve) | 1.080 |
 
 FBP at the measured central molality (the original's concentration lies outside the matching HP curve, so its
-water volume comes from pure water; thirds uses the solution volume from HP, and with pure water it would be
+water volume comes from pure water; the setup uses the solution volume from HP, and with pure water it would be
 1.091 ± 0.018 - compare only results using the same method):
 
-| | Original | Thirds |
+| | Original | Setup |
 |---|---|---|
 | Central molality (mol/kg) | 3.575 | 3.420 |
 | Osmotic pressure (bar) | 188.6 ± 1.9 | 182.4 ± 3.0 |
@@ -230,7 +234,7 @@ water volume comes from pure water; thirds uses the solution volume from HP, and
 I read Luo and Roux directly. The other two entries are from earlier reading of the papers and should be
 checked against the PDFs before being quoted.
 
-| | Luo and Roux, J. Phys. Chem. Lett. 2010, 1, 183 (FBP) | Gillespie and Milner 2020 (HP) | Hosseini and Ashbaugh 2023 (HP) | **Thirds** |
+| | Luo and Roux, J. Phys. Chem. Lett. 2010, 1, 183 (FBP) | Gillespie and Milner 2020 (HP) | Hosseini and Ashbaugh 2023 (HP) | **Setup** |
 |---|---|---|---|---|
 | Box | 48 x 48 x 96 Å; also a test with a 3x longer water region | cubes of 2.5 and 5 nm | 3 x 3 x 10 nm | 4.8 x 4.8 x 14.4 nm |
 | Ion pairs | from the molar target: 217 for 3.259 mol/L | 10 and 80 | 60 | **216** |
@@ -242,10 +246,10 @@ checked against the PDFs before being quoted.
 
 What follows from this:
 
-- **Thirds uses the same wall positions, wall `k` and ion-count recipe as Luo and Roux** (216 against 217 pairs),
+- **The setup uses the same wall positions, wall `k` and ion-count recipe as Luo and Roux** (216 against 217 pairs),
   so FBP is easy to justify. The original protocol's 236 pairs and 2.4278 nm do not follow it.
 - Luo and Roux define the concentration as ions over the **volume between the walls**, with no correction for
-  ions slightly beyond them. Thirds does the same, so **the walls were not moved** (a correction was considered
+  ions slightly beyond them. The setup does the same, so **the walls were not moved** (a correction was considered
   and rejected on 2026-12-01).
 - Our restraint at the box edge is about 7 to 8.5 kT, compared with 4 kT for Gillespie and Milner, so very little
   salt reaches the water regions.
@@ -266,9 +270,12 @@ What follows from this:
 | 2026-12-01 | FBP wall `k` = 4184 kJ/mol/nm^2, as in Luo and Roux | project owner's instruction; identical to 10 kcal/mol/Å^2 |
 | 2026-12-01 | **Hamer and Wu is the only built-in experimental source;** others go in `literature_references/`. Missing data warn at setup and in the analysis; nothing is extrapolated | keeps the reference traceable |
 | 2026-12-01 | Missing data at setup: warn and continue with `phi = 1`; stop if the water properties are missing at that temperature | decided by the project owner |
-| 2026-12-01 | **Thirds becomes the default setup** | it reaches the HP target and follows Luo and Roux for FBP |
+| 2026-12-01 | **The setup becomes the only setup.** It has no options for another design (a different setup would be separate code in `history/`) | it reaches the HP target and follows Luo and Roux for FBP; one protocol keeps every experiment comparable |
+| 2026-12-01 | All boxes (18 nm, 28.8 nm, 6.8 nm wide) and all other experiments are built with the setup, each box designed on its own, not cloned from another. Experiments that used the original protocol are redone | decision of the project owner |
+| 2026-12-01 | The setup writes **one salt data file per molality** (`salt_data_<box>_<mi>m.py`), because the water count depends on the molality | the dispatcher reads one water count per file; the plan uses `{mi}` in the file name |
+| 2026-12-01 | The tests no longer depend on the original protocol: they write their own synthetic salt data | the original builder moved to `history/` |
 | 2026-12-01 | The target stays in **mol/kg** at the centre | project requirement. Setting the ion count from the experimental mol/L (as Luo and Roux do) was considered and set aside |
-| 2026-12-01 | The original protocol's results and structures were moved to a `history` folder | kept for reference; not the default |
+| 2026-12-01 | The original protocol's runs, structures, analyses and builder were moved to `history` folders | kept for reference; not the default |
 
 ---
 
@@ -288,9 +295,13 @@ What follows from this:
    other univalent salts are in the paper but not yet entered.
 6. **FBP molal coefficient** needs the water's volume in solution. It uses the HP analysis when its concentration
    range covers the run, and otherwise pure water, which was 1.7% higher in one test.
-7. **Longer boxes** (18 nm, 28.8 nm, 6.8 nm wide) were set up as clones of the **original** protocol. They need to
-   be rebuilt with the thirds protocol before running. `Config/experiments.csv` still lists them with the old
-   salt data.
+7. **Longer and wider boxes are not built yet.** The plan (`Config/experiments.csv`) now lists the 18 nm, 28.8 nm and
+   6.8 nm experiments with the setup, as `confirmed = no` until their boxes exist. Each box is designed on its
+   own, so a longer box also has a different ion count and `k`: the box-length comparison compares designed
+   boxes, not boxes with identical restraint and ions (clones of one design were an option of the original
+   builder). At low molalities a box holds few ion pairs (0.1 mol/kg in 18 nm: 8 pairs), so the realised molality
+   cannot reach the target exactly (0.098). The FBP analysis reads one salt data file, so a series of molalities is
+   analysed one molality at a time until it is extended.
 8. **Wall-position effect on FBP:** with `k = 4184` a few ions sit past the walls (section 4). The wall
    pressure itself is measured from the actual forces, so this affects the concentration, not the pressure.
 
@@ -300,14 +311,14 @@ What follows from this:
 
 | What | Where |
 |---|---|
-| Default setup tool | [`Setup/thirds_setup.py`](thirds_setup.py) |
-| Its tests | [`Setup/test_thirds_setup.py`](test_thirds_setup.py) |
-| Original protocol's builder (kept: tests need it) | `Analysis/HP_analysis/salt_data/build_salt_data.py` |
+| The setup | [`Setup/box_setup.py`](box_setup.py) |
+| Its tests | [`Setup/test_box_setup.py`](test_box_setup.py) |
+| Original protocol's builder (not in git) | `<repo>/history/original_protocol/build_salt_data.py` |
 | Comparison script and its notes (not in git) | `<repo>/history/protocol_comparison/` |
 | Experimental data and warnings | [`Benchmark/experimental.py`](../Benchmark/experimental.py), [`literature_references/`](../literature_references/README.md) |
 | Plan of runs | `Config/experiments.csv` |
 | Original-protocol runs, structures, analysis and logs (not in git) | `<runs>/history/original_protocol_144/` |
-| Thirds runs and their design record | `<runs>/HP_NaCl_TIP3P_144_thirds`, `<runs>/FBP_NaCl_TIP3P_144_thirds`, `<runs>/structures/design_48x48x144_NaCl_35m_thirds.json` |
+| Runs made with the setup so far, and their design record | `<runs>/HP_NaCl_TIP3P_144_thirds`, `<runs>/FBP_NaCl_TIP3P_144_thirds`, `<runs>/structures/design_48x48x144_NaCl_35m_thirds.json` |
 | Comparison results files (not in git); the numbers and the figure are in section 4 | `<runs>/history/protocol_comparison/` |
 
 Software for these runs: polymerist 1.1.0, OpenMM 8.2, simulation code fingerprint `55d94d327e7cd70f`
@@ -315,8 +326,9 @@ Software for these runs: polymerist 1.1.0, OpenMM 8.2, simulation code fingerpri
 
 To build a box (from the repository root, in the `polymerist-osmocoeff` environment):
 
-    python Setup/thirds_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
-        --suffix th --templates <folder with water.pdb, na.pdb, cl.pdb> --out <runs>/structures
+    python Setup/box_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
+        --templates <folder with water.pdb, na.pdb, cl.pdb> --out <runs>/structures
 
-It prints warnings first, writes the salt-data file and the structures, and saves a design record with
-every input and its source. It refuses to overwrite existing files.
+It prints warnings first, then writes `salt_data_48x48x144_35m.py`, `nacl_35m_r0.pdb` ... and
+`design_48x48x144_NaCl_35m.json` (every input and its source). It designs one molality per call and refuses
+to overwrite existing files. `--suffix` labels a second set of replicates with new seeds.
