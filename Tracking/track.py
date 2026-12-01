@@ -49,15 +49,36 @@ def read_plan(path) -> list:
     return rows
 
 
+def salt_data_file(row, molality) -> str:
+    """The plan's salt data path for one molality: {mi} is replaced by the file-name key (3.5 -> 35, 0.1 -> 01).
+
+    The setup designs one molality per salt data file, so a series of molalities has one file each."""
+    return row["salt_data"].replace("{mi}", dispatch.format_molality(molality))
+
+
+def k_from_plan(row, entry=None):
+    """The restraint k to use. The plan's k cell is empty (take it from the salt data), a number, or xFACTOR
+    (FACTOR times the salt data's own k, for k scans). None if it cannot be known yet."""
+    cell = row["k"].strip()
+    if cell[:1] in ("x", "X"):
+        factor = float(cell[1:])
+        if entry is None:
+            return None
+        return factor * (entry.k_HP if row["restraint"] == "HP" else entry.k_FBP_wall)
+    return float(cell) if cell else None
+
+
 def planned_replicates(row, runs_root):
     """Yield one dict per planned replicate, with the values expected from the salt data file."""
     salt = row["salt"].split()
-    salt_data_path = Path(runs_root) / row["salt_data"]
-    data = dispatch.load_salt_data(salt_data_path) if row["salt_data"] and salt_data_path.is_file() else None
     for molality in map(float, row["molalities"].split()):
-        expected, problem, k = {}, "", float(row["k"]) if row["k"].strip() else None
+        expected, problem = {}, ""
+        plan_file = salt_data_file(row, molality)
+        salt_data_path = Path(runs_root) / plan_file
+        data = dispatch.load_salt_data(salt_data_path) if plan_file and salt_data_path.is_file() else None
+        k = k_from_plan(row)
         if data is None:
-            problem = f"salt data file {row['salt_data'] or '(not set)'} not found"
+            problem = f"salt data file {plan_file or '(not set)'} not found: build the box first (Setup/box_setup.py)"
         else:
             box = data.BOX
             expected = dict(box_nominal_nm=f"{box['lx']}x{box['ly']}x{box['lz']}",
@@ -65,8 +86,9 @@ def planned_replicates(row, runs_root):
             try:
                 entry = data.lookup("".join(salt), molality)
             except KeyError:
-                problem = f"no {''.join(salt)} {molality} mol/kg row in {row['salt_data']}"
+                problem = f"no {''.join(salt)} {molality} mol/kg row in {plan_file}"
             else:
+                k = k_from_plan(row, entry)
                 if k is None:
                     k = entry.k_HP if row["restraint"] == "HP" else entry.k_FBP_wall
                 expected.update(ion_pairs=entry.num_particles,
@@ -75,7 +97,7 @@ def planned_replicates(row, runs_root):
         for index in range(int(row["replicates"])):
             name = f"{mi}m_{dispatch.k_to_tag(k)}_r{index}" if k is not None else f"{mi}m_k?_r{index}"
             yield dict(plan=row, molality=molality, mi=mi, index=index, name=name, k=k,
-                       expected=expected, problem=problem)
+                       expected=expected, problem=problem, salt_data=plan_file)
 
 
 # =========================
@@ -148,7 +170,7 @@ def mismatch_with_plan(record, item) -> str:
               ("salt", " ".join(settings.get("salt", [])), plan["salt"]),
               ("pdb_suffix", settings.get("pdb_suffix"), plan["pdb_suffix"])]
     if provenance:
-        checks.append(("salt_data", provenance.get("salt_data"), Path(plan["salt_data"]).name))
+        checks.append(("salt_data", provenance.get("salt_data"), Path(item["salt_data"]).name))
     found = [f"{key}: run {got!r}, plan {want!r}" for key, got, want in checks if settings and got != want]
     if settings and item["k"] is not None and not math.isclose(settings["k"], item["k"], rel_tol=1e-6):
         found.append(f"k: run {settings['k']}, plan {item['k']}")
@@ -260,7 +282,7 @@ def collect(plan_rows, runs_root, queue) -> list:
                            delta_z_nm=expected.get("delta_z_nm", ""),
                            box_nominal_nm=expected.get("box_nominal_nm", ""),
                            force_fields=plan_row["force_fields"].replace(" ", " + "),
-                           water_model=plan_row["water"], salt_data=Path(plan_row["salt_data"]).name,
+                           water_model=plan_row["water"], salt_data=Path(item["salt_data"]).name,
                            run_dir=str(wdir))
             rows.append({**base, **row})
 
@@ -384,28 +406,40 @@ def refresh(runs_root, plan=DEFAULT_PLAN, queue="read"):
 SLURM_FLAGS = "--partition=blanca-shirts,blanca --qos=preemptable"
 
 
-def submit_commands(row, repo="$REPO") -> list:
+def submit_commands(row, repo="$REPO", runs_root=None) -> list:
+    """The sbatch commands for one experiment. With runs_root, the salt data files must exist (box built)."""
     if row["confirmed"] != "yes":
         raise SystemExit(f"{row['experiment']} is not confirmed in the plan (confirmed={row['confirmed']!r}). "
                          f"Notes: {row.get('notes', '')}")
     commands = []
     for molality in map(float, row["molalities"].split()):
         mi = dispatch.format_molality(molality)
+        plan_file = salt_data_file(row, molality)
+        k = row["k"].strip()
+        if runs_root is not None:
+            path = Path(runs_root) / plan_file
+            if not path.is_file():
+                raise SystemExit(f"{plan_file} not found in {runs_root}: build the box first (Setup/box_setup.py)")
+            if k[:1] in ("x", "X"):
+                value = k_from_plan(row, dispatch.load_salt_data(path).lookup("".join(row["salt"].split()), molality))
+                k = f"{value:.10g}"
+        elif k[:1] in ("x", "X"):
+            raise SystemExit(f"{row['experiment']}: k is {k!r} times the salt data's k; give --runs so it can be read")
         parts = [f"sbatch {SLURM_FLAGS} --job-name={job_name(row['run_folder'], mi)} --array=0-{int(row['replicates']) - 1}",
                  f"{repo}/Simulate/slurm/run_dispatch.sbatch -n {row['run_folder']}",
                  f"-s {row['salt']} -ci {row['centers']} -w {row['water']} -m {molality:g} -r {row['restraint']}",
-                 f"-ff {row['force_fields']} --salt_data {row['salt_data']}"]
+                 f"-ff {row['force_fields']} --salt_data {plan_file}"]
         if row["pdb_suffix"]:
             parts.append(f"--pdb_suffix {row['pdb_suffix']}")
-        if row["k"].strip():
-            parts.append(f"-k {row['k']}")
+        if k:
+            parts.append(f"-k {k}")
         commands.append(" ".join(parts))
     return commands
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--runs", type=Path, help="folder that holds the run folders and structures/")
+    parser.add_argument("--runs", type=Path, help="folder that holds the run folders and structures/ (default for --commands: the current folder)")
     parser.add_argument("--plan", type=Path, default=DEFAULT_PLAN)
     parser.add_argument("--commands", metavar="EXPERIMENT", help="print sbatch commands; submits nothing")
     args = parser.parse_args(argv)
@@ -413,7 +447,7 @@ def main(argv=None):
         rows = {r["experiment"]: r for r in read_plan(args.plan)}
         if args.commands not in rows:
             raise SystemExit(f"unknown experiment; the plan has: {', '.join(rows)}")
-        print("\n".join(submit_commands(rows[args.commands])))
+        print("\n".join(submit_commands(rows[args.commands], runs_root=args.runs or Path.cwd())))
         return
     if args.runs is None:
         parser.error("--runs is required")

@@ -22,9 +22,14 @@ job is submitted from the runs folder). Run the command yourself to see current 
 ## The plan
 
 One row per experiment. `molalities` and `force_fields` are space-separated; keep the water force field
-first. Leave `k` empty to use the salt data file's value. `run_folder` is the dispatcher's `-n`.
-`salt_data` is relative to the runs folder. `notes` and `checked_by_user` are for you and are copied
-into the tables. Set `confirmed` to `yes` only when the row is ready to run.
+first. `run_folder` is the dispatcher's `-n`. `notes` and `checked_by_user` are for you and are copied
+into the tables. Set `confirmed` to `yes` only when the row is ready to run, which includes the box having been
+built (`Setup/box_setup.py`): the commands are refused while the salt data file is missing.
+
+- **`salt_data`** is relative to the runs folder. The setup writes one file per molality, so write `{mi}` where the
+  molality goes: `structures/salt_data_48x48x180_{mi}m.py` becomes `..._35m.py` for 3.5 and `..._01m.py` for 0.1.
+- **`k`**: empty means the salt data file's value; a number is used as is (FBP wall `k` is 4184); `xFACTOR`
+  (for example `x0.5` or `x2`) means that factor times the salt data file's own `k`, for scans.
 
 ```bash
 python Tracking/track.py --commands HP_180_k1

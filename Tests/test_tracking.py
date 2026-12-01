@@ -148,3 +148,26 @@ def test_unconfirmed_experiments_give_no_commands():
                 track.submit_commands(row)
         else:
             assert track.submit_commands(row)
+
+
+def test_one_salt_data_file_per_molality_and_k_as_a_multiple(inputs, tmp_path):
+    """The setup designs one molality per salt data file ({mi}); a k scan is written as xFACTOR."""
+    shutil.copy(inputs / "salt_data_test.py", tmp_path / "salt_data_1m_test.py")
+    plan = tmp_path / "plan.csv"
+    plan.write_text(PLAN_HEADER + plan_line(k="x2").replace("salt_data_test.py", "salt_data_{mi}m_test.py"))
+    row = track.read_plan(plan)[0]
+    base = dispatch.load_salt_data(tmp_path / "salt_data_1m_test.py").lookup("NaCl", 1.0).k_HP
+    first = next(track.planned_replicates(row, tmp_path))
+    assert first["salt_data"] == "salt_data_1m_test.py" and first["k"] == pytest.approx(2 * base)
+    assert first["problem"] == ""
+    command = track.submit_commands(row, runs_root=tmp_path)[0]
+    assert "--salt_data salt_data_1m_test.py" in command and f"-k {2 * base:.10g}" in command
+    # box not built yet: no file, so no commands and a pending row that says why
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(SystemExit, match="build the box first"):
+        track.submit_commands(row, runs_root=empty)
+    pending = next(track.planned_replicates(row, empty))
+    assert "build the box first" in pending["problem"] and pending["k"] is None
+    with pytest.raises(SystemExit, match="give --runs"):
+        track.submit_commands(row)
