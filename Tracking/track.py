@@ -68,6 +68,12 @@ def k_from_plan(row, entry=None):
     return float(cell) if cell else None
 
 
+def barostat_from_salt_data(box, restraint):
+    """The barostat pressure (bar) the setup designed for this restraint, or None (the dispatcher's default)."""
+    value = box.get(f"barostat_bar_{restraint}")
+    return None if value is None else round(float(value), 4)
+
+
 def planned_replicates(row, runs_root):
     """Yield one dict per planned replicate, with the values expected from the salt data file."""
     salt = row["salt"].split()
@@ -82,7 +88,8 @@ def planned_replicates(row, runs_root):
         else:
             box = data.BOX
             expected = dict(box_nominal_nm=f"{box['lx']}x{box['ly']}x{box['lz']}",
-                            area_nominal_nm2=box["area"], water_planned=box["n_water"])
+                            area_nominal_nm2=box["area"], water_planned=box["n_water"],
+                            pressure_bar=barostat_from_salt_data(box, row["restraint"]))
             try:
                 entry = data.lookup("".join(salt), molality)
             except KeyError:
@@ -174,6 +181,9 @@ def mismatch_with_plan(record, item) -> str:
     found = [f"{key}: run {got!r}, plan {want!r}" for key, got, want in checks if settings and got != want]
     if settings and item["k"] is not None and not math.isclose(settings["k"], item["k"], rel_tol=1e-6):
         found.append(f"k: run {settings['k']}, plan {item['k']}")
+    wanted = item["expected"].get("pressure_bar")
+    if settings and wanted is not None and not math.isclose(settings["pressure_bar"], wanted, abs_tol=1e-3):
+        found.append(f"barostat pressure: run {settings['pressure_bar']} bar, setup {wanted} bar")
     return "; ".join(found)
 
 
@@ -425,6 +435,9 @@ def submit_commands(row, repo="$REPO", runs_root=None) -> list:
                 k = f"{value:.10g}"
         elif k[:1] in ("x", "X"):
             raise SystemExit(f"{row['experiment']}: k is {k!r} times the salt data's k; give --runs so it can be read")
+        pressure = None
+        if runs_root is not None:
+            pressure = barostat_from_salt_data(dispatch.load_salt_data(Path(runs_root) / plan_file).BOX, row["restraint"])
         parts = [f"sbatch {SLURM_FLAGS} --job-name={job_name(row['run_folder'], mi)} --array=0-{int(row['replicates']) - 1}",
                  f"{repo}/Simulate/slurm/run_dispatch.sbatch -n {row['run_folder']}",
                  f"-s {row['salt']} -ci {row['centers']} -w {row['water']} -m {molality:g} -r {row['restraint']}",
@@ -433,6 +446,8 @@ def submit_commands(row, repo="$REPO", runs_root=None) -> list:
             parts.append(f"--pdb_suffix {row['pdb_suffix']}")
         if k:
             parts.append(f"-k {k}")
+        if pressure is not None:
+            parts.append(f"--pressure_bar {pressure}")
         commands.append(" ".join(parts))
     return commands
 

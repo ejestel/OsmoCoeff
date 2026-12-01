@@ -93,7 +93,14 @@ M_WATER_G_PER_MOL = 18.01528
 R_J = 8.31446261815324                       # J/(mol K)
 # density of this project's pure TIP3P water at 298.15 K, 1.01325 bar (PURE_WATER_TIP3P, 4 x 20 ns), g/cm^3
 TIP3P_DENSITY_298 = 0.98572
-WATER_REGION_NOTE = "water-region pressure not corrected"
+WATER_REGION_NOTE = "water-region pressure not corrected"   # runs made before the setup held them at 1 atm
+
+def water_region_note(box):
+    """What the plots and results say about the pressure of the water regions."""
+    if box.get("reservoir_bar") is not None:
+        return "water regions held near 1 atm (barostat includes the mean restraint pressure)"
+    return "water-region pressure not corrected"
+
 MOLAR_DEFINITION = "mean_osmotic_coefficient is MOLAR: Pi / (nu c R T), c = ion pairs / (area x wall separation)"
 
 
@@ -536,7 +543,7 @@ def molal_summary(cfg, ctx, molalities, molal):
         "experimental_source": exp["source"][0],
         "experimental_pressure_method": benchmark.PRESSURE_LABEL,
         "osmotic_coefficient_definition": MOLAR_DEFINITION,
-        "note": WATER_REGION_NOTE, "warnings": warnings,
+        "note": water_region_note(ctx.SD.BOX), "warnings": warnings,
     }
 
 
@@ -1123,9 +1130,9 @@ def _plot_experimental(segments, ctx, pressure=False):
                  label=name, linewidth=3, markersize=8)
 
 
-def _plot_note(segments, fbp_results, molal):
+def _plot_note(segments, fbp_results, molal, box):
     """Short text for the corner of a summary plot."""
-    lines = [WATER_REGION_NOTE]
+    lines = [water_region_note(box)]
     if molal:
         for source in dict.fromkeys(s for s in fbp_results["Vw_Sources"] if s):
             lines.append(f"$V_w$: {source}")
@@ -1144,7 +1151,7 @@ def _plot_ocs_ops(cfg: FBPConfig, ctx: FBPContext, mols, segments, ocs_path, ops
     x = [m if m is not None else target for m, target in zip(fbp_results['Core_Molality'], mols)]
 
     def box(molal):
-        plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal), transform=plt.gca().transAxes,
+        plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal, ctx.SD.BOX), transform=plt.gca().transAxes,
                        fontsize=10, ha="right", va="bottom",
                        bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
 

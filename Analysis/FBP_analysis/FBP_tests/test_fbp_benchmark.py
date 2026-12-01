@@ -53,8 +53,8 @@ def config(**kwargs):
                          center_atom2="Cl", N_replicates=2, molalities=[3.5], **kwargs)
 
 
-def context(T=298.15, salt="NaCl"):
-    return SimpleNamespace(T=T, salt=salt, vant_hoff=2)
+def context(T=298.15, salt="NaCl", box=None):
+    return SimpleNamespace(T=T, salt=salt, vant_hoff=2, SD=SimpleNamespace(BOX=dict(box or {})))
 
 
 def test_pure_water_vw_is_the_fallback_and_is_announced(tmp_path):
@@ -104,3 +104,13 @@ def test_summary_compares_at_the_measured_molality_and_warns_without_data(tmp_pa
     assert s["experimental_osmotic_coefficient_molal"] is None
     assert s["mean_osmotic_coefficient_molal"] is not None             # simulation results are still reported
     assert any("NO EXPERIMENTAL DATA" in w for w in s["warnings"])
+
+
+def test_the_note_says_how_the_water_regions_were_treated(tmp_path):
+    cfg = config(literature_dir=str(tmp_path))
+    for box, words in [({}, "not corrected"), ({"reservoir_bar": 1.01325}, "held near 1 atm")]:
+        ctx = context(box=box)
+        molal = fbp.molal_results(cfg, ctx, [180.0, 182.0], [3.4, 3.42])
+        assert words in fbp.molal_summary(cfg, ctx, [3.4, 3.42], molal)["note"]
+        assert words in fbp._plot_note([("x", [1], [1])], dict(Vw_Sources=[], Experimental_At_Core=[1.0]), True,
+                                       ctx.SD.BOX)

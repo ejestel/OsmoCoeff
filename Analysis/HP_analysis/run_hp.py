@@ -30,6 +30,14 @@ SHARED = ["restraint_type", "salt", "water", "molality", "n_pairs", "k", "z_cent
           "temperature_K", "pressure_bar"]
 
 
+def _box_of(salt_data_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_salt_data_of_run", salt_data_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.BOX
+
+
 def collect_inputs(runs, folder, water_summary):
     """Everything run_analysis needs, checked against the records. Raises if anything is inconsistent."""
     wdir = runs / folder
@@ -68,6 +76,11 @@ def collect_inputs(runs, folder, water_summary):
         raise SystemExit("pure water and run temperatures differ")
 
     ion1, ion2 = settings["salt"]
+    box = _box_of(salt_data)
+    check = {}
+    if box.get("reservoir_bar") is not None:          # the setup held the water regions at atmospheric pressure
+        check = dict(checks="warn", reservoir_density_tol=0.0005,
+                     reservoir_density_target=water["properties"]["density_g_cm3"]["mean"])
     return dict(
         wdir=wdir, record_names=sorted(data), target_molality=settings["molality"],
         kwargs=dict(
@@ -76,7 +89,7 @@ def collect_inputs(runs, folder, water_summary):
             ff_used=" + ".join(provenance["force_fields"]),
             A_molar=water["properties"]["A_molar"]["mean"],
             kappa_eff_per_bar=water["properties"]["compressibility_per_bar"]["mean"],
-            k_override=settings["k"],
+            k_override=settings["k"], **check,
         ),
     )
 

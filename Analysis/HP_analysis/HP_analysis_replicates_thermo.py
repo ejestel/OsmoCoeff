@@ -67,7 +67,14 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Benchmark"))
 import experimental as benchmark  # noqa: E402  (Hamer & Wu first, then literature_references/)
 
-WATER_REGION_NOTE = "water-region pressure not fully corrected"
+WATER_REGION_NOTE = "water-region pressure not fully corrected"   # runs made before the setup held them at 1 atm
+
+def water_region_note(box):
+    """What the plots and results say about the pressure of the water regions."""
+    if box.get("reservoir_bar") is not None:
+        return "water regions held near 1 atm (barostat includes the mean restraint pressure)"
+    return "water-region pressure not corrected"
+
 
 
 # ===========================================================================
@@ -1400,7 +1407,7 @@ def run_analysis(
                        target_osmotic_coefficient_molal=None if not np.isfinite(_target["phi"][0])
                        else float(_target["phi"][0]),
                        target_source=_target["source"][0], pressure_method=benchmark.PRESSURE_LABEL,
-                       warnings=exp_warnings, note=WATER_REGION_NOTE), fh, indent=2)
+                       warnings=exp_warnings, note=water_region_note(BOX)), fh, indent=2)
 
     # ------------------------------------------------------------------
     # Load trajectories
@@ -1453,7 +1460,7 @@ def run_analysis(
     _prof = measured_profiles(us, _ion_groups, dz_nm, _molar_mass_salt, water_selection)
     _rho_res = reservoir_density(_prof)
     reservoir_check(_rho_res, checks, reservoir_density_target, reservoir_density_tol)
-    _res_note = reservoir_note(_rho_res, reservoir_density_target) + "\n" + WATER_REGION_NOTE
+    _res_note = reservoir_note(_rho_res, reservoir_density_target) + "\n" + water_region_note(BOX)
     if exp_note:
         _res_note += "\n" + exp_note
     if legacy:

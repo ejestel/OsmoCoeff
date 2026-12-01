@@ -171,3 +171,21 @@ def test_one_salt_data_file_per_molality_and_k_as_a_multiple(inputs, tmp_path):
     assert "build the box first" in pending["problem"] and pending["k"] is None
     with pytest.raises(SystemExit, match="give --runs"):
         track.submit_commands(row)
+
+
+def test_the_barostat_pressure_designed_by_the_setup_is_passed_to_the_dispatcher(inputs, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    text = (inputs / "salt_data_test.py").read_text()
+    assert "BOX = dict(" in text
+    (tmp_path / "salt_data_test.py").write_text(text.replace("BOX = dict(", "BOX = dict(barostat_bar_HP=58.6124, ", 1))
+    plan = tmp_path / "plan.csv"
+    plan.write_text(PLAN_HEADER + plan_line())
+    row = track.read_plan(plan)[0]
+    assert next(track.planned_replicates(row, tmp_path))["expected"]["pressure_bar"] == 58.6124
+    command = track.submit_commands(row, runs_root=tmp_path)[0]
+    assert command.endswith("--pressure_bar 58.6124")
+    assert dispatch.parse_args(command.split("run_dispatch.sbatch ")[1].split() + ["--rep_index", "0"]).pressure_bar == 58.6124
+    # salt data without the key (runs made before it existed) keep the dispatcher's default
+    shutil.copy(inputs / "salt_data_test.py", tmp_path / "old.py")
+    old_row = dict(row, salt_data="old.py")
+    assert "--pressure_bar" not in track.submit_commands(old_row, runs_root=tmp_path)[0]
