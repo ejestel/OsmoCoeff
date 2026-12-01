@@ -236,3 +236,9 @@ slurm_codes/
 # analysis outputs
 Analysis/**/results/
 Analysis/**/cache/
+
+# papers are not committed
+literature_references/*.pdf
+
+# superseded setup protocols and their results (kept locally for reference, see Setup/SETUP_DECISIONS.md)
+history/

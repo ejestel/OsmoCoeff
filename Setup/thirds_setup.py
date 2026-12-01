@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-PROTOTYPE of the proposed "thirds" setup protocol, for comparison with the original protocol
-(build_salt_data.py). Not adopted yet.
+Default setup protocol ("thirds"), adopted 2026-12-01 after a side-by-side comparison with the original
+protocol (Analysis/HP_analysis/salt_data/build_salt_data.py). The reasons and the results are in
+Setup/SETUP_DECISIONS.md.
 
-    python thirds_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
+    python Setup/thirds_setup.py --box 4.8 4.8 14.4 --salt NaCl --molality 3.5 --replicates 6 \
         --suffix th --templates <folder with water.pdb, na.pdb, cl.pdb> --out <runs>/structures
 
 Writes a salt_data_<tag>_thirds.py that the dispatcher reads, one packmol structure per replicate,
 and a design .json with every input, where it came from, and the predictions.
 
-Protocol (1:1 salts only in this prototype)
+Protocol (1:1 salts only for now)
   * The central fraction f of Lz holds the ions. N is set by FBP: N pairs in the central volume give
     the target molality there. HP uses the SAME N, and its k is solved so the CENTRE reaches the target
     (its tails may leave the central part).
@@ -20,8 +21,12 @@ Protocol (1:1 salts only in this prototype)
   * Volume model: solution volume = water volume (compressibility kappa) + pairs * v_salt (constant).
   * Force balance for HP:  dPi/dz = -nu c(z) k (z - z0),  with  Pi = nu m phi(m) M_w R T / V_w.
 
-Missing salt data -> a backup is used and a WARNING is printed: ideal ions (phi = 1) and/or a
-generic salt volume. Only NaCl data are stored so far.
+Experimental osmotic coefficients: Benchmark/experimental.py (Hamer & Wu, then your files in
+literature_references/). If neither covers the salt, temperature and molality, the setup WARNS, says how
+to add data, and continues with a labelled backup (ideal ions, phi = 1). Nothing is extrapolated.
+A missing salt volume also uses a generic backup with a warning. Water properties are stored for TIP3P at
+298.15 K only: for another temperature give --water-properties, otherwise the setup stops.
+It can only pack NaCl so far.
 """
 import argparse
 import json
@@ -36,6 +41,9 @@ import numpy as np
 from scipy.integrate import trapezoid
 from scipy.optimize import brentq
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Benchmark"))
+import experimental as benchmark  # noqa: E402
+
 R = 8.31446261815324            # J/(mol K)
 NA = 6.02214076e23
 NA24 = NA * 1e-24               # (nm^-3) per (mol/L)
@@ -47,9 +55,6 @@ K_FBP_WALL = 4184.0             # kJ/mol/nm^2
 WATER = {"TIP3P": dict(density_g_cm3=0.98572, number_density_nm3=32.950, kappa_per_bar=5.73e-5,
                        temperature_K=298.15, source="PURE_WATER_TIP3P, code 55d94d327e7cd70f")}
 
-# Hamer & Wu, J. Phys. Chem. Ref. Data 1972, 1, 1047: eq 3.11 constants (25 C)
-HAMER_WU = {"NaCl": dict(B=1.4495, beta=2.0442e-2, C=5.7927e-3, D=-2.8860e-4, m_max=6.1448)}
-A_HW = 0.5108
 # effective volume per ion pair (cm^3/mol)
 SALT_VOLUME = {"NaCl": dict(v=20.3, source="apparent molar volume at 3.5 m from salt_reference.py "
                                            "density (that file's density source is not traced)")}
@@ -60,14 +65,6 @@ IONS = {"NaCl": ("Na", "Cl")}
 # ---------------------------------------------------------------------------
 # salt and water relations
 # ---------------------------------------------------------------------------
-def phi_hamer_wu(m, p):
-    m = np.maximum(np.asarray(m, float), 1e-8)
-    x = 1 + p["B"] * np.sqrt(m)
-    ln10 = np.log(10.0)
-    return (1 - ln10 * A_HW / (p["B"] ** 3 * m) * (x - 2 * np.log(x) - 1 / x)
-            + ln10 * (p["beta"] * m / 2 + 2 * p["C"] * m ** 2 / 3 + 3 * p["D"] * m ** 3 / 4))
-
-
 class Model:
     """Pi(m) and c(m, gauge pressure) for one salt in one water model."""
 
@@ -162,7 +159,7 @@ def predict(model, box, molality_guess, n_pairs, n_water, restraint, k=None, del
         return model.hp_profile(m_center, k, half)
 
     if restraint == "HP":
-        m_center = brentq(lambda m: pairs_in(*hp(m)[:2], area) - n_pairs, 0.05, 5.8, xtol=1e-6)
+        m_center = brentq(lambda m: pairs_in(*hp(m)[:2], area) - n_pairs, 0.05, model.m[-1], xtol=1e-6)
         z, c, _, mean = hp(m_center)
         third = trapezoid(c[z <= lz / 6], z[z <= lz / 6]) / trapezoid(c, z)
         salt_1nm = float(np.interp(half - 1, z, c))
@@ -170,7 +167,7 @@ def predict(model, box, molality_guess, n_pairs, n_water, restraint, k=None, del
         fraction = delta_z / half
         c_flat = n_pairs / (2 * delta_z * area * NA24)
         m_center = brentq(lambda m: model.concentration(m, (1 - fraction) * model.pressure(m)) - c_flat,
-                          1e-4, 5.8)
+                          1e-4, model.m[-1])
         mean = fraction * float(model.pressure(m_center))
         third, salt_1nm = min(1.0, (lz / 6) / delta_z), 0.0
     return dict(area_nm2=float(area), centre_molality=float(m_center),
@@ -185,18 +182,24 @@ def with_density(prediction, water):
     return prediction
 
 
-def salt_inputs(salt):
-    """(phi function or None, v_salt, sources, warnings). Backups are announced, never silent."""
-    warnings, sources = [], {}
-    if salt in HAMER_WU:
-        p = HAMER_WU[salt]
-        phi, m_max = (lambda m: phi_hamer_wu(m, p)), p["m_max"]
-        sources["osmotic_coefficient"] = "Hamer & Wu 1972, eq 3.11"
+def salt_inputs(salt, molality, temperature=298.15, references=None):
+    """dict(phi, v_salt, m_max, sources, warnings, backup). Backups are announced, never silent.
+
+    phi is None when no experimental data cover the target (ideal-ion backup). m_max is the highest
+    molality of the pressure table used by the solvers.
+    """
+    found = benchmark.design_phi(salt, molality, temperature, references)
+    warnings, sources = list(found["warnings"]), {}
+    phi = found["phi"]
+    if phi is None:
+        m_max = max(6.0, 1.5 * molality)
+        sources["osmotic_coefficient"] = "BACKUP: ideal ions (phi = 1), NOT experimental data"
+        warnings.append(f"BACKUP IN USE: ideal ions (phi = 1) for {salt} at {molality:g} mol/kg. The central "
+                        "concentration and the pressure estimates may miss their targets.")
     else:
-        phi, m_max = None, 6.0
-        sources["osmotic_coefficient"] = "BACKUP: ideal ions (phi = 1)"
-        warnings.append(f"APPROXIMATION: no osmotic data stored for {salt}; using ideal ions (phi = 1). "
-                        "The central concentration and the pressure estimates may miss their targets.")
+        sources["osmotic_coefficient"] = found["source"]
+        # a user table may end at the target: the 5 % margin is only for the numerical solvers
+        m_max = found["m_max"] if found["source"].startswith("Hamer") else 1.05 * found["m_max"]
     if salt in SALT_VOLUME:
         v = SALT_VOLUME[salt]["v"]
         sources["salt_volume"] = SALT_VOLUME[salt]["source"]
@@ -205,13 +208,31 @@ def salt_inputs(salt):
         sources["salt_volume"] = f"BACKUP: generic {GENERIC_VOLUME} cm^3/mol"
         warnings.append(f"APPROXIMATION: no salt volume stored for {salt}; using the generic "
                         f"{GENERIC_VOLUME} cm^3/mol. Ion and water counts may be off by several percent.")
-    return phi, v, m_max, sources, warnings
+    return dict(phi=phi, v_salt=v, m_max=m_max, sources=sources, warnings=warnings,
+                backup=found["phi"] is None)
+
+
+WATER_KEYS = ["density_g_cm3", "number_density_nm3", "kappa_per_bar", "temperature_K", "source"]
+
+
+def water_properties(temperature, path=None, model="TIP3P"):
+    """Properties of the simulated pure water at this temperature; stops if there are none."""
+    water = json.loads(Path(path).read_text()) if path else WATER[model]
+    missing = [k for k in WATER_KEYS if k not in water]
+    if missing:
+        raise SystemExit(f"water properties are missing {missing}")
+    if abs(water["temperature_K"] - temperature) > 0.01:
+        raise SystemExit(
+            f"STOPPED: no {model} water properties at {temperature} K (available: {water['temperature_K']} K). "
+            f"Measure them (Simulate/pure_water.py) and give --water-properties FILE.json with the keys "
+            f"{', '.join(WATER_KEYS)}. Experimental osmotic data alone cannot replace them.")
+    return water
 
 
 # ---------------------------------------------------------------------------
 # files
 # ---------------------------------------------------------------------------
-def write_salt_data(path, reference, salt, box, molality, d, temperature):
+def write_salt_data(path, reference, salt, box, molality, d, temperature, inputs=None, references=None):
     """Same layout as build_salt_data.py output, so the dispatcher and analysis can read it."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("_ref", reference)
@@ -223,25 +244,30 @@ def write_salt_data(path, reference, salt, box, molality, d, temperature):
                     volume_L=lx * ly * lz * 1e-24, n_water=d["n_water"], mass_water_kg=mass_water,
                     temperature=temperature, reference_temperature=298.15, k_HP=d["k_HP"],
                     delta_z_FBP=d["delta_z_FBP"], k_FBP_wall=K_FBP_WALL, z_center=lz / 2,
-                    molal_factor=mass_water / (lx * ly * lz * 1e-24), protocol="thirds-prototype",
+                    molal_factor=mass_water / (lx * ly * lz * 1e-24), protocol="thirds",
                     designed_molality=molality)
+    densities = {float(r["molality"]): float(r["density"]) for r in ref.SALT_REFERENCE if r["salt"] == salt}
+    molalities = sorted(set(densities) | (set() if any(abs(x - molality) < 1e-6 for x in densities)
+                                          else {float(molality)}))
+    experimental = benchmark.lookup(salt, molalities, temperature, references)
     rows = []
-    for r in ref.SALT_REFERENCE:
-        if r["salt"] != salt:
-            continue
-        designed = abs(float(r["molality"]) - molality) < 1e-6
-        rows.append(dict(salt=salt, molality=float(r["molality"]),
-                         osmotic_coefficient=float(r["osmotic_coefficient"]), density=float(r["density"]),
-                         num_particles=d["n_pairs"] if designed else 0, k_HP=d["k_HP"],
-                         delta_z_FBP=d["delta_z_FBP"], k_FBP_wall=K_FBP_WALL))
-    if not any(row["num_particles"] for row in rows):
-        raise SystemExit(f"{salt} at {molality} m is not a molality of {reference}")
+    for m, phi, source in zip(molalities, experimental["phi"], experimental["source"]):
+        designed = abs(m - molality) < 1e-6
+        rows.append(dict(salt=salt, molality=m,
+                         osmotic_coefficient=float(phi) if np.isfinite(phi) else None,
+                         density=densities.get(m), num_particles=d["n_pairs"] if designed else 0,
+                         k_HP=d["k_HP"], delta_z_FBP=d["delta_z_FBP"], k_FBP_wall=K_FBP_WALL))
+    setup = dict(backup=bool(inputs and inputs["backup"]),
+                 sources=inputs["sources"] if inputs else {},
+                 warnings=inputs["warnings"] if inputs else [])
     text = f'''"""
-{path.name}  (generated by thirds_setup.py - PROTOTYPE protocol, do not edit by hand)
+{path.name}  (generated by thirds_setup.py - "thirds" protocol, do not edit by hand)
 
 Designed for {salt} at {molality} mol/kg ONLY: water count and ion count belong to that molality.
 Rows with num_particles = 0 are kept for the experimental comparison curve and cannot be simulated.
-`osmotic_coefficient` and `density` are the experimental values of salt_reference.py.
+`osmotic_coefficient`: molal, from Benchmark/experimental.py (Hamer & Wu or your literature_references
+files); None where unavailable. `density` is from salt_reference.py (its source is not traced), None if
+that file has no row. SETUP_EXPERIMENTAL records what the box was designed with.
 """
 from dataclasses import dataclass
 
@@ -261,6 +287,8 @@ class SaltData:
 
     @property
     def molarity(self) -> float:
+        if self.density is None:
+            return float("nan")
         mm = MOLAR_MASS[self.salt]
         return 1000.0 * self.molality * self.density / (1000.0 + self.molality * mm)
 
@@ -272,6 +300,7 @@ def lookup(salt, molality, tol=1e-6):
     raise KeyError(f"{{salt}} at {{molality}} mol/kg was not designed in {path.name}")
 
 
+SETUP_EXPERIMENTAL = {setup!r}
 MOLAR_MASS = {dict(ref.MOLAR_MASS)!r}
 VANT_HOFF = {dict(ref.VANT_HOFF)!r}
 salt_infos = {rows!r}
@@ -325,21 +354,23 @@ def main(argv=None):
     parser.add_argument("--replicates", type=int, default=6)
     parser.add_argument("--suffix", default="th")
     parser.add_argument("--seed0", type=int, default=1000)
+    parser.add_argument("--temperature", type=float, default=298.15)
+    parser.add_argument("--water-properties", type=Path, help="needed away from 298.15 K")
+    parser.add_argument("--literature-dir", type=Path, help="default: <repository>/literature_references")
     parser.add_argument("--templates", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parents[2]
+    parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parents[1]
                         / "Analysis/HP_analysis/salt_data/salt_reference.py")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.salt not in IONS:
-        raise SystemExit(f"this prototype can only pack {sorted(IONS)}")
 
-    water = WATER["TIP3P"]
-    phi, v, m_max, sources, warnings = salt_inputs(args.salt)
-    if args.molality > m_max:
-        raise SystemExit(f"{args.molality} m is above the data limit {m_max} m")
-    for text in warnings:
+    inputs = salt_inputs(args.salt, args.molality, args.temperature, args.literature_dir)
+    for text in inputs["warnings"]:
         print("WARNING:", text, file=sys.stderr)
-    model = Model(water, v, phi)
+    water = water_properties(args.temperature, args.water_properties)
+    if args.salt not in IONS:
+        raise SystemExit(f"STOPPED: this setup can only pack {sorted(IONS)} (salts of two univalent ions); "
+                         f"it cannot build {args.salt} yet, with or without experimental data.")
+    model = Model(water, inputs["v_salt"], inputs["phi"], temperature=args.temperature, m_max=inputs["m_max"])
     d = design(model, args.box, args.molality, args.central_fraction)
 
     tag = f"{round(args.box[0] * 10)}x{round(args.box[1] * 10)}x{round(args.box[2] * 10)}"
@@ -351,7 +382,8 @@ def main(argv=None):
     if existing:
         raise SystemExit(f"refusing to overwrite: {existing}")
 
-    write_salt_data(salt_data, args.reference, args.salt, args.box, args.molality, d, water["temperature_K"])
+    write_salt_data(salt_data, args.reference, args.salt, args.box, args.molality, d, args.temperature,
+                    inputs, args.literature_dir)
     for r, path in enumerate(names):
         build_structure(args.templates.resolve(), path, args.box, d, args.central_fraction, args.seed0 + r)
         print("wrote", path.name, flush=True)
@@ -360,10 +392,12 @@ def main(argv=None):
         kind: with_density(predict(model, args.box, args.molality, d["n_pairs"], d["n_water"], kind,
                                    k=d["k_HP"], delta_z=d["delta_z_FBP"]), water)
         for kind in ("HP", "FBP")}
-    record = dict(protocol="thirds-prototype", written=datetime.now().isoformat(timespec="seconds"),
+    record = dict(protocol="thirds", written=datetime.now().isoformat(timespec="seconds"),
                   box_nm=args.box, salt=args.salt, molality=args.molality,
                   central_fraction=args.central_fraction, pressure_option="A: barostat 1.01325 bar",
-                  water=water, v_salt_cm3_mol=v, sources=sources, warnings=warnings, design=d,
+                  water=water, temperature_K=args.temperature, v_salt_cm3_mol=inputs["v_salt"],
+                  sources=inputs["sources"], warnings=inputs["warnings"], experimental_backup=inputs["backup"],
+                  design=d,
                   predictions=predictions, seeds=[args.seed0 + r for r in range(args.replicates)])
     (args.out / f"design_{tag}_{args.salt}_{mi}m_thirds.json").write_text(json.dumps(record, indent=2))
     print(json.dumps(dict(design=d, predictions=predictions), indent=2))

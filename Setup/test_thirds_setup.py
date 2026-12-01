@@ -1,0 +1,94 @@
+"""Checks of the thirds setup's physics. Run:  python -m pytest Setup/test_thirds_setup.py -q"""
+import importlib.util
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import thirds_setup as ts  # noqa: E402
+
+WATER = ts.WATER["TIP3P"]
+BOX = (4.8, 4.8, 14.4)
+
+
+def nacl():
+    inputs = ts.salt_inputs("NaCl", 3.5)
+    return ts.Model(WATER, inputs["v_salt"], inputs["phi"], m_max=inputs["m_max"])
+
+
+def test_water_molar_volume_matches_density():
+    assert ts.Model(WATER, 0.0).v_water == pytest.approx(ts.M_WATER / WATER["density_g_cm3"], rel=2e-4)
+
+
+def test_dilute_ideal_profile_is_the_exact_gaussian():
+    model = ts.Model(dict(WATER, kappa_per_bar=0.0), 0.0)
+    k = 0.7
+    z, c, _ = model.profile(0.005, k, 7.2, mean_pi=0.0)
+    exact = np.exp(-k * z ** 2 / (2 * ts.R * 298.15 / 1000))
+    sel = z < 5
+    np.testing.assert_allclose(c[sel] / c[0], exact[sel], rtol=2e-4)
+
+
+def test_design_gives_target_in_both_methods_with_the_same_n():
+    model = nacl()
+    d = ts.design(model, BOX, 3.5)
+    for kind in ("HP", "FBP"):
+        p = ts.predict(model, BOX, 3.5, d["n_pairs"], d["n_water"], kind, k=d["k_HP"], delta_z=d["delta_z_FBP"])
+        assert p["centre_molality"] == pytest.approx(3.5, abs=0.02)
+        assert p["area_nm2"] == pytest.approx(BOX[0] * BOX[1], rel=2e-3)
+    assert d["delta_z_FBP"] == pytest.approx(2.4)
+    # ion count follows from molality and the water in the central part
+    assert d["n_pairs"] == round(3.5 * ts.M_WATER / 1000 * d["n_water_center"])
+
+
+def test_option_a_reservoir_is_below_one_bar_by_the_mean_osmotic_pressure():
+    model = nacl()
+    d = ts.design(model, BOX, 3.5)
+    p = ts.predict(model, BOX, 3.5, d["n_pairs"], d["n_water"], "FBP", delta_z=d["delta_z_FBP"])
+    assert p["reservoir_pressure_bar"] == pytest.approx(ts.P_BARO - p["mean_pi_bar"])
+    assert p["mean_pi_bar"] == pytest.approx(model.pressure(p["centre_molality"]) / 3, rel=1e-6)
+
+
+def test_missing_data_warns_with_instructions_and_uses_a_labelled_backup(tmp_path):
+    for salt, molality, temperature in [("KBr", 3.5, 298.15), ("NaCl", 6.5, 298.15), ("NaCl", 3.5, 310.0)]:
+        got = ts.salt_inputs(salt, molality, temperature, tmp_path)
+        text = " ".join(got["warnings"])
+        assert got["phi"] is None and got["backup"] and got["m_max"] > molality
+        assert "NO EXPERIMENTAL DATA" in text and "TEMPLATE.csv" in text and "BACKUP IN USE" in text
+        assert got["sources"]["osmotic_coefficient"].startswith("BACKUP")
+    assert ts.salt_inputs("NaCl", 3.5, references=tmp_path)["warnings"] == []
+
+
+def test_user_data_replaces_the_backup(tmp_path):
+    (tmp_path / "mine.csv").write_text(
+        "salt,cation_count,anion_count,temperature_K,pressure_bar,molality,osmotic_coefficient,"
+        "coefficient_type,source\n"
+        "NaCl,1,1,298.15,1.01325,6.4,1.31,molal,Book\nNaCl,1,1,298.15,1.01325,6.6,1.33,molal,Book\n")
+    got = ts.salt_inputs("NaCl", 6.5, references=tmp_path)
+    assert not got["backup"] and float(got["phi"](6.5)) == pytest.approx(1.32)
+    assert "SETUP uses your data" in " ".join(got["warnings"])
+
+
+def test_no_water_properties_stops_with_instructions():
+    assert ts.water_properties(298.15) is ts.WATER["TIP3P"]
+    with pytest.raises(SystemExit, match="water-properties"):
+        ts.water_properties(310.0)
+
+
+def test_salt_data_takes_experimental_values_only_from_the_benchmark(tmp_path):
+    reference = Path(__file__).resolve().parents[1] / "Analysis/HP_analysis/salt_data/salt_reference.py"
+    design = dict(n_pairs=216, n_water=10690, k_HP=0.8, delta_z_FBP=2.4)
+    for name, molality, expected in [("a.py", 3.5, 1.080), ("b.py", 6.5, None)]:
+        inputs = ts.salt_inputs("NaCl", molality, references=tmp_path)
+        ts.write_salt_data(tmp_path / name, reference, "NaCl", BOX, molality, design, 298.15, inputs, tmp_path)
+        spec = importlib.util.spec_from_file_location("sd_" + name[0], tmp_path / name)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        row = module.lookup("NaCl", molality)
+        assert row.osmotic_coefficient == expected and row.num_particles == 216
+        assert module.SETUP_EXPERIMENTAL["backup"] == (expected is None)
+        first = {e["molality"]: e["osmotic_coefficient"] for e in module.salt_infos}
+        assert first[0.1] == 0.933                                   # Hamer & Wu, not salt_reference.py
