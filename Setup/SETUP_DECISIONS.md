@@ -16,7 +16,7 @@ records refer to them.
 | 14.4 nm, NaCl 3.5 mol/kg | 216 pairs, 10690 waters, HP `k` 0.8096 | **219 pairs, 10760 waters, HP `k` 0.7963** |
 | Runs | `HP_NaCl_TIP3P_144_thirds`, `FBP_NaCl_TIP3P_144_thirds` (`HP_144_prev`, `FBP_144_prev` in the plan); sections 4 and 5 describe these | `HP_NaCl_TIP3P_144`, `FBP_NaCl_TIP3P_144` (`HP_144`, `FBP_144`); boxes built, not run yet |
 
-Version 2 becomes the setup for everything else only if its 14.4 nm runs pass the checks in section 7. Version 1's runs then move to `history/`.
+Version 2 becomes the setup for everything else only if its 14.4 nm runs pass the checks in section 7. Version 1's runs then move to `history/`. The same boxes are also run with the barostat at 1.01325 bar (`HP_144_p1atm`, `FBP_144_p1atm`), which isolates the effect of the pressure treatment (section 7).
 
 **Contents**
 1. [What the setup has to achieve](#1-what-the-setup-has-to-achieve)
@@ -294,6 +294,7 @@ What follows from this:
 | 2026-12-01 | **The setup becomes the only setup.** It has no options for another design (a different setup would be separate code in `history/`) | it reaches the HP target and follows Luo and Roux for FBP; one protocol keeps every experiment comparable |
 | 2026-12-01 | All boxes (18 nm, 28.8 nm, 6.8 nm wide) and all other experiments are built with the setup, each box designed on its own, not cloned from another. Experiments that used the original protocol are redone | decision of the project owner |
 | 2026-12-01 | **Setup version 2:** (a) the salt volume in the design is the simulated one when measured (17.4 cm^3/mol for NaCl, TIP3P, Sage 2.3.0); (b) the barostat is raised by the mean restraint pressure so the water regions sit near 1 atm. Accepted for a 14.4 nm check before anything else is built | (a) three measurements agree the simulated salt takes 14% less volume than experiment, which explains the extra 0.7% of water in the FBP centre; (b) this was the original requirement. The effect of (b) on the coefficient, about 0.5% by my estimate, is below what 6 replicates can resolve, so the reasons are the requirement and the removal of a correction, not a measured difference |
+| 2026-12-01 | **Pressure comparison:** the same 14.4 nm boxes are also run with the barostat left at 1.01325 bar (`HP_144_p1atm`, `FBP_144_p1atm`; "p1atm" = barostat at 1 atm, no correction), so the two treatments differ in nothing else. Replicate i of both starts from the same structure | the project owner asked for a direct comparison of the pressure treatment; the water-region pressure is the main open choice in the setup |
 | 2026-12-01 | Checks and limits for setup version 2 accepted (section 7). **Divalent ions (MgCl2) are deferred** | project owner |
 | 2026-12-01 | Salts next: **CsBr, NH4NO3** (two univalent ions: the setup builds them now, with the experimental salt volume and a warning until it is measured) and **MgCl2** (**blocked**, see section 7) | the project owner's list; Hamer and Wu covers the first two |
 | 2026-12-01 | The setup writes **one salt data file per molality** (`salt_data_<box>_<mi>m.py`), because the water count depends on the molality | the dispatcher reads one water count per file; the plan uses `{mi}` in the file name |
@@ -353,6 +354,17 @@ Limits **agreed 2026-12-01**. They are evaluated by [`check_boxes.py`](check_box
 If version 2 passes, it is the setup for every other experiment and version 1's runs move to `history/`. If it
 does not, the setup is adjusted and the 14.4 nm runs repeated before anything else is built, because about 660
 runs are planned and redoing them is expensive.
+
+### Comparing the pressure treatment (`*_p1atm` runs)
+The 12 check runs (`HP_144`, `FBP_144`) hold the water regions near 1 atm. Twelve more runs use **the same boxes and
+structures** with the barostat at 1.01325 bar (`HP_144_p1atm`, `FBP_144_p1atm`), so that the only difference is
+the barostat. Replicate *i* of a pair starts from the same structure, so compare pairs as well as means.
+
+What to look at, with the 6 replicates of each: the pressure and density of the water regions (should differ by
+about 60 bar and 0.003 g/cm^3), the concentration at the centre, the box area, the mean restraint pressure and the
+wall pressure, and the osmotic coefficients. The effect on the coefficient is expected to be about 0.5% (my
+estimate), below what 6 replicates resolve (about 1%), so a result inside the uncertainty means "no detectable
+effect", not "no effect". The `*_p1atm` runs are not part of the check of section 7 and go to `history/` afterwards.
 
 ## 8. Where things are, and how to reproduce
 

@@ -189,3 +189,19 @@ def test_the_barostat_pressure_designed_by_the_setup_is_passed_to_the_dispatcher
     shutil.copy(inputs / "salt_data_test.py", tmp_path / "old.py")
     old_row = dict(row, salt_data="old.py")
     assert "--pressure_bar" not in track.submit_commands(old_row, runs_root=tmp_path)[0]
+
+
+def test_a_plan_row_can_state_the_barostat_pressure_itself(inputs, tmp_path, monkeypatch):
+    """barostat_bar in the plan overrides what the setup designed (used to compare pressure treatments)."""
+    monkeypatch.chdir(tmp_path)
+    text = (inputs / "salt_data_test.py").read_text()
+    (tmp_path / "salt_data_test.py").write_text(text.replace("BOX = dict(", "BOX = dict(barostat_bar_HP=58.6124, ", 1))
+    plan = tmp_path / "plan.csv"
+    plan.write_text(PLAN_HEADER.replace("replicates,k,", "replicates,k,barostat_bar,") + plan_line().replace(",2,,", ",2,,1.01325,", 1))
+    row = track.read_plan(plan)[0]
+    assert row["barostat_bar"] == "1.01325"
+    assert next(track.planned_replicates(row, tmp_path))["expected"]["pressure_bar"] == 1.01325
+    assert track.submit_commands(row, runs_root=tmp_path)[0].endswith("--pressure_bar 1.01325")  # a typed value is not rounded
+    # an empty cell keeps the setup's value
+    plan.write_text(PLAN_HEADER.replace("replicates,k,", "replicates,k,barostat_bar,") + plan_line().replace(",2,,", ",2,,,", 1))
+    assert track.submit_commands(track.read_plan(plan)[0], runs_root=tmp_path)[0].endswith("--pressure_bar 58.6124")

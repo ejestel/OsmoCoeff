@@ -28,6 +28,9 @@ built (`Setup/box_setup.py`): the commands are refused while the salt data file 
 
 - **`salt_data`** is relative to the runs folder. The setup writes one file per molality, so write `{mi}` where the
   molality goes: `structures/salt_data_48x48x180_{mi}m.py` becomes `..._35m.py` for 3.5 and `..._01m.py` for 0.1.
+- **`barostat_bar`**: empty means the barostat pressure the setup designed (written in the salt data file); a number
+  (for example `1.01325`) is used exactly as typed, for comparing pressure treatments. The tracker puts it in the
+  command and flags a run whose recorded pressure differs.
 - **`k`**: empty means the salt data file's value; a number is used as is (FBP wall `k` is 4184); `xFACTOR`
   (for example `x0.5` or `x2`) means that factor times the salt data file's own `k`, for scans.
 

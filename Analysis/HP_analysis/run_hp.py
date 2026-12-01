@@ -78,7 +78,10 @@ def collect_inputs(runs, folder, water_summary):
     ion1, ion2 = settings["salt"]
     box = _box_of(salt_data)
     check = {}
-    if box.get("reservoir_bar") is not None:          # the setup held the water regions at atmospheric pressure
+    designed = box.get("barostat_bar_HP")
+    held = (box.get("reservoir_bar") is not None and designed is not None
+            and abs(settings["pressure_bar"] - designed) <= 0.05)
+    if held:                                          # the run held the water regions at atmospheric pressure
         check = dict(checks="warn", reservoir_density_tol=0.0005,
                      reservoir_density_target=water["properties"]["density_g_cm3"]["mean"])
     return dict(
@@ -89,7 +92,7 @@ def collect_inputs(runs, folder, water_summary):
             ff_used=" + ".join(provenance["force_fields"]),
             A_molar=water["properties"]["A_molar"]["mean"],
             kappa_eff_per_bar=water["properties"]["compressibility_per_bar"]["mean"],
-            k_override=settings["k"], **check,
+            k_override=settings["k"], run_pressure_bar=settings["pressure_bar"], **check,
         ),
     )
 

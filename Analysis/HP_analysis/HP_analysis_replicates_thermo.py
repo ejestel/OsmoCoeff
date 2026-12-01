@@ -69,11 +69,15 @@ import experimental as benchmark  # noqa: E402  (Hamer & Wu first, then literatu
 
 WATER_REGION_NOTE = "water-region pressure not fully corrected"   # runs made before the setup held them at 1 atm
 
-def water_region_note(box):
-    """What the plots and results say about the pressure of the water regions."""
-    if box.get("reservoir_bar") is not None:
+def water_region_note(box, restraint="HP", run_pressure=None):
+    """What the plots and results say about the pressure of the water regions, given the barostat the run
+    actually used (run_pressure, bar; None = as designed)."""
+    designed = box.get(f"barostat_bar_{restraint}")
+    if box.get("reservoir_bar") is None or designed is None:
+        return "water-region pressure not corrected"
+    if run_pressure is None or abs(run_pressure - designed) <= 0.05:
         return "water regions held near 1 atm (barostat includes the mean restraint pressure)"
-    return "water-region pressure not corrected"
+    return f"barostat at {run_pressure:g} bar: water-region pressure not corrected"
 
 
 
@@ -1258,6 +1262,7 @@ def run_analysis(
     rho_w0_ref=None,                # pure-water density for eq 19 (None: the eq-22 intercept)
     reference=None,                 # optional dict of literature curves to draw (see thermo_from_profiles)
     literature_dir=None,            # your experimental data (None: <repository>/literature_references)
+    run_pressure_bar=None,          # barostat pressure the simulations used (None: as designed in salt_data)
     water_selection=None,           # MDAnalysis selection of the water oxygens (None: SOL/OW, HOH/O*, element O)
     n_jobs=None,                    # worker processes for the bootstraps (None: min(cpu_count, 8); 1: serial)
     use_cache=True,                 # reuse / store ion z-positions and bootstrap results under <out_dir>/cache
@@ -1407,7 +1412,7 @@ def run_analysis(
                        target_osmotic_coefficient_molal=None if not np.isfinite(_target["phi"][0])
                        else float(_target["phi"][0]),
                        target_source=_target["source"][0], pressure_method=benchmark.PRESSURE_LABEL,
-                       warnings=exp_warnings, note=water_region_note(BOX)), fh, indent=2)
+                       warnings=exp_warnings, note=water_region_note(BOX, "HP", run_pressure_bar)), fh, indent=2)
 
     # ------------------------------------------------------------------
     # Load trajectories
@@ -1460,7 +1465,7 @@ def run_analysis(
     _prof = measured_profiles(us, _ion_groups, dz_nm, _molar_mass_salt, water_selection)
     _rho_res = reservoir_density(_prof)
     reservoir_check(_rho_res, checks, reservoir_density_target, reservoir_density_tol)
-    _res_note = reservoir_note(_rho_res, reservoir_density_target) + "\n" + water_region_note(BOX)
+    _res_note = reservoir_note(_rho_res, reservoir_density_target) + "\n" + water_region_note(BOX, "HP", run_pressure_bar)
     if exp_note:
         _res_note += "\n" + exp_note
     if legacy:

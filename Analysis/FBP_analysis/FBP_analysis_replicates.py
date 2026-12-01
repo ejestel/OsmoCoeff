@@ -95,11 +95,15 @@ R_J = 8.31446261815324                       # J/(mol K)
 TIP3P_DENSITY_298 = 0.98572
 WATER_REGION_NOTE = "water-region pressure not corrected"   # runs made before the setup held them at 1 atm
 
-def water_region_note(box):
-    """What the plots and results say about the pressure of the water regions."""
-    if box.get("reservoir_bar") is not None:
+def water_region_note(box, restraint="HP", run_pressure=None):
+    """What the plots and results say about the pressure of the water regions, given the barostat the run
+    actually used (run_pressure, bar; None = as designed)."""
+    designed = box.get(f"barostat_bar_{restraint}")
+    if box.get("reservoir_bar") is None or designed is None:
+        return "water-region pressure not corrected"
+    if run_pressure is None or abs(run_pressure - designed) <= 0.05:
         return "water regions held near 1 atm (barostat includes the mean restraint pressure)"
-    return "water-region pressure not corrected"
+    return f"barostat at {run_pressure:g} bar: water-region pressure not corrected"
 
 MOLAR_DEFINITION = "mean_osmotic_coefficient is MOLAR: Pi / (nu c R T), c = ion pairs / (area x wall separation)"
 
@@ -177,6 +181,7 @@ class FBPContext:
     resname_ions: str
     ktag: str = ""        # e.g. "k4184": how the dispatch names the folders of this k
     out_dirs: dict = field(default_factory=dict)   # mi -> <out_dir>/<ktag>_<mi>m, where that run's outputs go
+    run_pressure: Optional[float] = None           # barostat pressure the runs used, from their records (None: unknown)
 
 
 @dataclass
@@ -543,7 +548,7 @@ def molal_summary(cfg, ctx, molalities, molal):
         "experimental_source": exp["source"][0],
         "experimental_pressure_method": benchmark.PRESSURE_LABEL,
         "osmotic_coefficient_definition": MOLAR_DEFINITION,
-        "note": water_region_note(ctx.SD.BOX), "warnings": warnings,
+        "note": water_region_note(ctx.SD.BOX, "FBP", ctx.run_pressure), "warnings": warnings,
     }
 
 
@@ -860,12 +865,23 @@ def prepare_context(cfg: FBPConfig) -> FBPContext:
     print(f"  reading {ktag}: " + ", ".join(str(d) for d in rdirs.values()))
 
     walls = {mi: make_walls(z_center, delta_z) for mi in rows}
+    run_pressure = run_barostat_pressure(next(iter(rdirs.values())))
     return FBPContext(
         SD=SD, salt=salt, rows=rows, walls=walls, k_nm2=k_nm2,
         k_ang=(k_nm2 * kilojoule_per_mole / nanometer ** 2).in_units_of(kilojoule_per_mole / angstrom ** 2),
         delta_z=delta_z, z_center=z_center, Lz_nm=Lz_nm, Lz_ang=Lz_nm * 10.0, T=T, vant_hoff=vant_hoff,
         area_ref=float(BOX["area"]), out_dir=out_dir, rdirs=rdirs, resname_ions=(cfg.ion1 + " " + cfg.ion2).upper(),
-        ktag=ktag, out_dirs=out_dirs)
+        ktag=ktag, out_dirs=out_dirs, run_pressure=run_pressure)
+
+
+def run_barostat_pressure(results_dir):
+    """The barostat pressure (bar) the runs used, from the first replicate record next to the exported results
+    (<run folder>/result_files/<ktag>_<mi>m); None if the records are not there."""
+    try:
+        record = sorted((Path(results_dir).parent.parent / "run_records").glob("*/record.json"))[0]
+        return float(json.loads(record.read_text())["settings"]["pressure_bar"])
+    except (IndexError, OSError, KeyError, ValueError):
+        return None
 
 
 def load_experimental(cfg: FBPConfig, ctx: FBPContext):
@@ -1130,9 +1146,9 @@ def _plot_experimental(segments, ctx, pressure=False):
                  label=name, linewidth=3, markersize=8)
 
 
-def _plot_note(segments, fbp_results, molal, box):
+def _plot_note(segments, fbp_results, molal, box, run_pressure=None):
     """Short text for the corner of a summary plot."""
-    lines = [water_region_note(box)]
+    lines = [water_region_note(box, "FBP", run_pressure)]
     if molal:
         for source in dict.fromkeys(s for s in fbp_results["Vw_Sources"] if s):
             lines.append(f"$V_w$: {source}")
@@ -1151,7 +1167,7 @@ def _plot_ocs_ops(cfg: FBPConfig, ctx: FBPContext, mols, segments, ocs_path, ops
     x = [m if m is not None else target for m, target in zip(fbp_results['Core_Molality'], mols)]
 
     def box(molal):
-        plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal, ctx.SD.BOX), transform=plt.gca().transAxes,
+        plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal, ctx.SD.BOX, ctx.run_pressure), transform=plt.gca().transAxes,
                        fontsize=10, ha="right", va="bottom",
                        bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
 

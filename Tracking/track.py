@@ -74,6 +74,13 @@ def barostat_from_salt_data(box, restraint):
     return None if value is None else round(float(value), 4)
 
 
+def barostat_for(row, box):
+    """The barostat pressure (bar) for a plan row: its barostat_bar cell if filled in, otherwise the one the setup
+    designed (None: the dispatcher's default)."""
+    cell = (row.get("barostat_bar") or "").strip()
+    return float(cell) if cell else barostat_from_salt_data(box, row["restraint"])        # a typed value is kept exactly
+
+
 def planned_replicates(row, runs_root):
     """Yield one dict per planned replicate, with the values expected from the salt data file."""
     salt = row["salt"].split()
@@ -89,7 +96,7 @@ def planned_replicates(row, runs_root):
             box = data.BOX
             expected = dict(box_nominal_nm=f"{box['lx']}x{box['ly']}x{box['lz']}",
                             area_nominal_nm2=box["area"], water_planned=box["n_water"],
-                            pressure_bar=barostat_from_salt_data(box, row["restraint"]))
+                            pressure_bar=barostat_for(row, box))
             try:
                 entry = data.lookup("".join(salt), molality)
             except KeyError:
@@ -437,7 +444,7 @@ def submit_commands(row, repo="$REPO", runs_root=None) -> list:
             raise SystemExit(f"{row['experiment']}: k is {k!r} times the salt data's k; give --runs so it can be read")
         pressure = None
         if runs_root is not None:
-            pressure = barostat_from_salt_data(dispatch.load_salt_data(Path(runs_root) / plan_file).BOX, row["restraint"])
+            pressure = barostat_for(row, dispatch.load_salt_data(Path(runs_root) / plan_file).BOX)
         parts = [f"sbatch {SLURM_FLAGS} --job-name={job_name(row['run_folder'], mi)} --array=0-{int(row['replicates']) - 1}",
                  f"{repo}/Simulate/slurm/run_dispatch.sbatch -n {row['run_folder']}",
                  f"-s {row['salt']} -ci {row['centers']} -w {row['water']} -m {molality:g} -r {row['restraint']}",

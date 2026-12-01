@@ -54,7 +54,7 @@ def config(**kwargs):
 
 
 def context(T=298.15, salt="NaCl", box=None):
-    return SimpleNamespace(T=T, salt=salt, vant_hoff=2, SD=SimpleNamespace(BOX=dict(box or {})))
+    return SimpleNamespace(T=T, salt=salt, vant_hoff=2, SD=SimpleNamespace(BOX=dict(box or {})), run_pressure=None)
 
 
 def test_pure_water_vw_is_the_fallback_and_is_announced(tmp_path):
@@ -108,9 +108,26 @@ def test_summary_compares_at_the_measured_molality_and_warns_without_data(tmp_pa
 
 def test_the_note_says_how_the_water_regions_were_treated(tmp_path):
     cfg = config(literature_dir=str(tmp_path))
-    for box, words in [({}, "not corrected"), ({"reservoir_bar": 1.01325}, "held near 1 atm")]:
+    for box, words in [({}, "not corrected"), ({"reservoir_bar": 1.01325, "barostat_bar_FBP": 62.56}, "held near 1 atm")]:
         ctx = context(box=box)
         molal = fbp.molal_results(cfg, ctx, [180.0, 182.0], [3.4, 3.42])
         assert words in fbp.molal_summary(cfg, ctx, [3.4, 3.42], molal)["note"]
         assert words in fbp._plot_note([("x", [1], [1])], dict(Vw_Sources=[], Experimental_At_Core=[1.0]), True,
                                        ctx.SD.BOX)
+
+
+def test_the_note_follows_the_pressure_the_run_used_not_only_the_box_design():
+    box = {"reservoir_bar": 1.01325, "barostat_bar_FBP": 62.5626}
+    assert "held near 1 atm" in fbp.water_region_note(box, "FBP", 62.5626)
+    assert "held near 1 atm" in fbp.water_region_note(box, "FBP", None)          # unknown: as designed
+    unmodified = fbp.water_region_note(box, "FBP", 1.01325)
+    assert "barostat at 1.01325 bar" in unmodified and "not corrected" in unmodified
+    assert "not corrected" in fbp.water_region_note({}, "FBP", 1.01325)           # older boxes
+
+
+def test_the_run_pressure_is_read_from_the_replicate_records(tmp_path):
+    folder = tmp_path / "run"
+    (folder / "run_records" / "35m_k4184_r0").mkdir(parents=True)
+    (folder / "run_records" / "35m_k4184_r0" / "record.json").write_text(json.dumps({"settings": {"pressure_bar": 62.56}}))
+    assert fbp.run_barostat_pressure(folder / "result_files" / "k4184_35m") == pytest.approx(62.56)
+    assert fbp.run_barostat_pressure(tmp_path / "nothing" / "result_files" / "k4184_35m") is None
