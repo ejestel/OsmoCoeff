@@ -294,6 +294,7 @@ What follows from this:
 | 2026-12-01 | **The setup becomes the only setup.** It has no options for another design (a different setup would be separate code in `history/`) | it reaches the HP target and follows Luo and Roux for FBP; one protocol keeps every experiment comparable |
 | 2026-12-01 | All boxes (18 nm, 28.8 nm, 6.8 nm wide) and all other experiments are built with the setup, each box designed on its own, not cloned from another. Experiments that used the original protocol are redone | decision of the project owner |
 | 2026-12-01 | **Setup version 2:** (a) the salt volume in the design is the simulated one when measured (17.4 cm^3/mol for NaCl, TIP3P, Sage 2.3.0); (b) the barostat is raised by the mean restraint pressure so the water regions sit near 1 atm. Accepted for a 14.4 nm check before anything else is built | (a) three measurements agree the simulated salt takes 14% less volume than experiment, which explains the extra 0.7% of water in the FBP centre; (b) this was the original requirement. The effect of (b) on the coefficient, about 0.5% by my estimate, is below what 6 replicates can resolve, so the reasons are the requirement and the removal of a correction, not a measured difference |
+| 2026-12-01 | Checks and limits for setup version 2 accepted (section 7). **Divalent ions (MgCl2) are deferred** | project owner |
 | 2026-12-01 | Salts next: **CsBr, NH4NO3** (two univalent ions: the setup builds them now, with the experimental salt volume and a warning until it is measured) and **MgCl2** (**blocked**, see section 7) | the project owner's list; Hamer and Wu covers the first two |
 | 2026-12-01 | The setup writes **one salt data file per molality** (`salt_data_<box>_<mi>m.py`), because the water count depends on the molality | the dispatcher reads one water count per file; the plan uses `{mi}` in the file name |
 | 2026-12-01 | The tests no longer depend on the original protocol: they write their own synthetic salt data | the original builder moved to `history/` |
@@ -315,8 +316,8 @@ What follows from this:
    the density table of `salt_reference.py`). It is stored in `Setup/data/simulated_salt_volumes.json` for 1 to
    3.6 mol/kg; elsewhere, and for other salts, the experimental value is used with a warning. After the first
    runs of a new salt, add its measured volume.
-4. **Salts.** The setup builds NaCl, CsBr and NH4NO3 (salts of two univalent ions). **MgCl2 cannot be built or
-   simulated yet,** for two separate reasons: (i) **Sage 2.3.0 has no Mg2+ parameters** (it covers Li+, Na+, K+, Rb+,
+4. **Salts.** The setup builds NaCl, CsBr and NH4NO3 (salts of two univalent ions). **Divalent ions are deferred
+   (decision of 2026-12-01). MgCl2 cannot be built or simulated yet,** for two separate reasons: (i) **Sage 2.3.0 has no Mg2+ parameters** (it covers Li+, Na+, K+, Rb+,
    Cs+ and the halides), so an ion model has to be chosen; (ii) the simulation code, the checks and the analyses
    count ion *pairs* and expect equal numbers of the two ions, so a 1:2 salt needs them extended (and a new code
    fingerprint). Hamer and Wu does not cover 2:1 salts either, so MgCl2 coefficients must come from your own data in
@@ -338,7 +339,7 @@ What follows from this:
 ---
 
 ### Checks for setup version 2 (14.4 nm, NaCl 3.5 mol/kg, 6 replicates of HP and of FBP)
-Proposed 2026-12-01; **the limits are not agreed yet** and the script that evaluates them is not written.
+Limits **agreed 2026-12-01**. They are evaluated by [`check_boxes.py`](check_boxes.py).
 
 | Check | Limit | Applies to |
 |---|---|---|
@@ -358,6 +359,7 @@ runs are planned and redoing them is expensive.
 | What | Where |
 |---|---|
 | The setup | [`Setup/box_setup.py`](box_setup.py) |
+| Checks of finished runs against the limits in section 7 | [`Setup/check_boxes.py`](check_boxes.py) |
 | Its tests | [`Setup/test_box_setup.py`](test_box_setup.py) |
 | Original protocol's builder (not in git) | `<repo>/history/original_protocol/build_salt_data.py` |
 | Comparison script and its notes (not in git) | `<repo>/history/protocol_comparison/` |
