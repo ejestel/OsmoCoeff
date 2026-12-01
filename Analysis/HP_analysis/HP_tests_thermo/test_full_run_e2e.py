@@ -75,3 +75,28 @@ def test_molar_and_molal_osmotic_pressures_agree(full_run):
 
 def test_returned_A_is_the_molar_value(full_run, hp_mod):
     assert full_run["ret"]["A"] == pytest.approx(hp_mod.debye_huckel_A_molar(59.1, 298.15), rel=1e-12)
+
+
+def test_table_leads_with_molal_and_its_replicate_sem(full_run):
+    reader = csv.DictReader(open(full_run["out"] / "NaCl_final_results_35m.csv"))
+    assert reader.fieldnames[:4] == ["Molality", "Osmotic Coefficient (molal)", "Osmotic Coefficient SEM (molal)",
+                                     "Replicates in molal SEM"]
+    assert "Osmotic Coefficient (molar)" in reader.fieldnames
+    rows = [r for r in reader if r["Osmotic Coefficient (molal)"]]
+    assert rows
+    # the molal column is the thermo "molal description" of the pooled maximum-likelihood fit
+    curves = np.load(full_run["out"] / "thermo_curves_NaCl_35m.npz")
+    for r in rows:
+        expected = np.interp(float(r["Molality"]), curves["m_grid"], curves["maximum_likelihood_phi_molal"])
+        assert float(r["Osmotic Coefficient (molal)"]) == pytest.approx(expected, rel=1e-6)
+
+
+def test_molal_sem_is_saved_for_every_method(full_run):
+    saved = np.load(full_run["out"] / "molal_NaCl_35m_2alphas.npz")
+    counts = []
+    for method in ("unweighted", "weighted", "maximum_likelihood"):
+        n_rep, sem = int(saved[f"{method}_n_rep"]), saved[f"{method}_sem"]
+        counts.append(n_rep)
+        assert np.isfinite(sem).any() == (n_rep >= 2)          # an SEM needs two usable replicates
+        assert np.all(sem[np.isfinite(sem)] >= 0)
+    assert max(counts) == 2

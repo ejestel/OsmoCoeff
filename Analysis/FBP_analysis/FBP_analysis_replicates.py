@@ -41,7 +41,15 @@ Changes vs the FBP_membrane/fbp_analysis.py this was copied from
   8. replicate_analysis with a single replicate returns NaN uncertainty instead of warning on ddof=1.
   9. Mean box area is compared with salt_data (warning only).
 
-Design notes (unchanged)
+  Benchmark changes (made in OsmoCoeff; the pressure and molar coefficient calculations are untouched)
+  10. Experimental values come from Benchmark/experimental.py (Hamer & Wu, then literature_references/);
+      missing values give warnings and no experimental point.
+  11. The experimental pressure is phi_molal x nu x m x 0.99705 kg/L x R x T (as in the HP analysis), approximate.
+  12. A MOLAL simulated coefficient is added, Pi V_w / (nu m R T M_w), with m measured in the flat central
+      region. ocs.png and ops.png plot the simulation at that measured molality, and ocs.png shows the molal
+      coefficient. The molar coefficient is still calculated and saved.
+
+Design notes
 ------------------------
 * Walls sit at z_center -/+ delta_z (the physical slab). L_z only affects profile binning / axes.
 * Osmotic pressure = (mean wall force)/area, converted to bar; the coefficient divides by the ideal
@@ -73,11 +81,20 @@ from openmm.unit import (
 from openmm.unit import Quantity
 from openmm.unit import AVOGADRO_CONSTANT_NA
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Benchmark"))
+import experimental as benchmark  # noqa: E402  (Hamer & Wu first, then literature_references/)
+
 
 # =============================================================================
 # Physical constants (do not vary between studies -- stay out of the config)
 # =============================================================================
 NA = 6.02214076E23  # Avogadro's number, used by the molarity profiles
+M_WATER_G_PER_MOL = 18.01528
+R_J = 8.31446261815324                       # J/(mol K)
+# density of this project's pure TIP3P water at 298.15 K, 1.01325 bar (PURE_WATER_TIP3P, 4 x 20 ns), g/cm^3
+TIP3P_DENSITY_298 = 0.98572
+WATER_REGION_NOTE = "water-region pressure not corrected"
+MOLAR_DEFINITION = "mean_osmotic_coefficient is MOLAR: Pi / (nu c R T), c = ion pairs / (area x wall separation)"
 
 
 # =============================================================================
@@ -112,6 +129,12 @@ class FBPConfig:
     vantHoff: Optional[int] = None       # van't Hoff factor                          (salt_data VANT_HOFF[salt])
     n_pairs: Optional[object] = None     # ion pairs in the slab: None = salt_data; "trajectory" = count the restrained
                                          # ions in the trajectory / van't Hoff factor; or {molality: pairs}
+
+    # --- benchmark (experimental comparison and the molal coefficient) ---
+    literature_dir: Optional[str] = None       # your experimental data; None = <repository>/literature_references
+    pure_water_density: Optional[float] = None # g/cm^3 of the SIMULATED water; None = 0.98572 for TIP3P at 298.15 K
+    vw_hp_curves: Optional[str] = None         # thermo_curves_*.npz of a matching HP analysis (V_w of the solution)
+    core_margin_nm: float = 0.5                # molality is measured farther than this from each wall
 
     # --- analysis knobs ---
     dz_nm: float = 0.05                  # profile bin width, nm
@@ -387,6 +410,136 @@ def replicate_analysis(results, input_name):
     }
 
 
+# =============================================================================
+# Molal coefficient (the one comparable with experimental molal data)
+# =============================================================================
+def water_oxygens(u):
+    for selection in ("resname SOL and name OW", "resname HOH and name O*"):
+        group = u.select_atoms(selection)
+        if len(group):
+            return group
+    raise ValueError("no water oxygens found (residue SOL or HOH)")
+
+
+def core_molality(u, ions, z_center_nm, delta_z_nm, vant_hoff, margin_nm=0.5):
+    """mol salt per kg water in the flat central region, |z - z0| < delta_z - margin, over all frames."""
+    half = delta_z_nm - margin_nm
+    if half <= 0:
+        raise ValueError(f"no central region: wall half width {delta_z_nm} nm, margin {margin_nm} nm")
+    water = water_oxygens(u)
+    n_ions = n_water = 0
+    for ts in u.trajectory:
+        lz = ts.dimensions[2] / 10.0
+        for group, is_ion in ((ions, True), (water, False)):
+            d = group.positions[:, 2] / 10.0 - z_center_nm
+            d -= lz * np.round(d / lz)
+            count = int(np.sum(np.abs(d) < half))
+            if is_ion:
+                n_ions += count
+            else:
+                n_water += count
+    if n_water == 0:
+        raise ValueError("no water in the central region")
+    return (n_ions / vant_hoff) / (n_water * M_WATER_G_PER_MOL / 1000.0)
+
+
+def molal_osmotic_coefficient(pressure_bar, vw_cm3_mol, molality, vant_hoff, T):
+    """phi = -ln(a_w)/(nu m M_w) with -R T ln(a_w) = Pi V_w."""
+    return (pressure_bar * 1e5 * vw_cm3_mol * 1e-6) / (
+        vant_hoff * molality * M_WATER_G_PER_MOL / 1000.0 * R_J * T)
+
+
+def pure_water_vw(cfg, T):
+    """Molar volume (cm^3/mol) of the simulated pure water, or None if no density is known."""
+    density = cfg.pure_water_density
+    if density is None and cfg.water == "TIP3P" and abs(T - 298.15) < 0.01:
+        density = TIP3P_DENSITY_298
+    return None if density is None else M_WATER_G_PER_MOL / density
+
+
+def hp_solution_vw(cfg, salt, molalities):
+    """(V_w at each molality from a matching HP analysis, '') or (None, why it cannot be used)."""
+    if not cfg.vw_hp_curves:
+        return None, ""
+    path = Path(cfg.vw_hp_curves)
+    inputs = path.parent / "run_inputs.json"
+    if not (path.is_file() and inputs.is_file()):
+        return None, f"{path} or the run_inputs.json beside it was not found"
+    run = json.loads(inputs.read_text())["run_analysis"]
+    if run["ion1"] + run["ion2"] != salt or run["water"] != cfg.water:
+        return None, (f"{path} is for {run['ion1']}{run['ion2']} in {run['water']}, "
+                      f"not {salt} in {cfg.water}")
+    if int(run.get("n_expansion_terms", 2)) != 2:
+        return None, f"{path} does not come from a 2-alpha HP analysis"
+    with np.load(path) as curves:
+        grid, vw = curves["m_grid"], curves["maximum_likelihood_Vw"]
+    molalities = np.asarray(molalities, float)
+    if molalities.min() < grid.min() or molalities.max() > grid.max():
+        return None, (f"the measured molality ({molalities.min():.3f}-{molalities.max():.3f}) is outside "
+                      f"the HP curve ({grid.min():.2f}-{grid.max():.2f} mol/kg)")
+    return np.interp(molalities, grid, vw), ""
+
+
+def molal_results(cfg, ctx, pressures_bar, molalities):
+    """Per-replicate molal coefficients and the warnings that go with them."""
+    warnings = []
+    pure = pure_water_vw(cfg, ctx.T)
+    from_hp, problem = hp_solution_vw(cfg, ctx.salt, molalities)
+    if problem:
+        warnings.append(f"V_w from the HP analysis not used: {problem}")
+
+    def phi(vw):
+        return [float(molal_osmotic_coefficient(P, v, m, ctx.vant_hoff, ctx.T))
+                for P, v, m in zip(pressures_bar, np.broadcast_to(vw, len(molalities)), molalities)]
+
+    phi_pure = None if pure is None else phi(pure)
+    if from_hp is not None:
+        main, vw, source = phi(from_hp), [float(v) for v in from_hp], "solution V_w from the HP analysis"
+    elif pure is not None:
+        main, vw, source = phi_pure, [pure] * len(molalities), "pure water V_w (approximation)"
+        warnings.append("The molal coefficient uses the molar volume of PURE simulated water. This is an "
+                        "approximation: in one NaCl test (3.42 mol/kg, TIP3P) it gave a coefficient 1.7 % higher "
+                        "than the solution V_w from the HP analysis. Compare runs using the same V_w method.")
+    else:
+        main, vw, source = None, None, "unavailable"
+        warnings.append(f"NO MOLAL COEFFICIENT: no V_w for {cfg.water} at {ctx.T} K. Give pure_water_density "
+                        f"or vw_hp_curves.")
+    return dict(phi=main, phi_pure=phi_pure, vw=vw, source=source, warnings=warnings)
+
+
+def _mean_sem(values):
+    if values is None:
+        return None, None
+    values = np.asarray(values, float)
+    sem = float(values.std(ddof=1) / np.sqrt(len(values))) if len(values) > 1 else float("nan")
+    return float(values.mean()), sem
+
+
+def molal_summary(cfg, ctx, molalities, molal):
+    """Replicate averages plus the experimental values AT THE MEASURED molality."""
+    m_mean, m_sem = _mean_sem(molalities)
+    phi_mean, phi_sem = _mean_sem(molal["phi"])
+    pure_mean, pure_sem = _mean_sem(molal["phi_pure"])
+    exp = benchmark.lookup(ctx.salt, [m_mean], ctx.T, cfg.literature_dir)
+    value = float(exp["phi"][0])
+    have = np.isfinite(value)
+    warnings = list(dict.fromkeys(molal["warnings"] + exp["warnings"]))
+    return {
+        "mean_core_molality": m_mean, "uncertainty_core_molality": m_sem,
+        "mean_osmotic_coefficient_molal": phi_mean, "uncertainty_osmotic_coefficient_molal": phi_sem,
+        "mean_osmotic_coefficient_molal_pure_water_Vw": pure_mean,
+        "uncertainty_osmotic_coefficient_molal_pure_water_Vw": pure_sem,
+        "Vw_source": molal["source"],
+        "experimental_osmotic_coefficient_molal": value if have else None,
+        "experimental_osmotic_pressure_bar_approximate":
+            float(benchmark.pressure_from_phi(value, ctx.vant_hoff, m_mean, ctx.T)) if have else None,
+        "experimental_source": exp["source"][0],
+        "experimental_pressure_method": benchmark.PRESSURE_LABEL,
+        "osmotic_coefficient_definition": MOLAR_DEFINITION,
+        "note": WATER_REGION_NOTE, "warnings": warnings,
+    }
+
+
 import time as _time
 
 
@@ -427,15 +580,18 @@ def _fmt_err_range(errs, nd):
 
 def load_results(molalities, out_dirs):
     """Load the per-molality final_results_*.json written by this pipeline (out_dirs: mi -> folder)."""
-    out = {"OP_Values": [], "OP_Errors": [], "OC_Values": [], "OC_Errors": []}
+    keys = {"OP_Values": "mean_osmotic_pressure", "OP_Errors": "uncertainty_osmotic_pressure",
+            "OC_Values": "mean_osmotic_coefficient", "OC_Errors": "uncertainty_osmotic_coefficient",
+            "Core_Molality": "mean_core_molality", "OC_Molal_Values": "mean_osmotic_coefficient_molal",
+            "OC_Molal_Errors": "uncertainty_osmotic_coefficient_molal", "Vw_Sources": "Vw_source",
+            "Experimental_At_Core": "experimental_osmotic_coefficient_molal"}
+    out = {name: [] for name in keys}
     for mol in molalities:
         mi, _ = mol_keys(mol)
         with open(Path(out_dirs[mi]) / f'final_results_{mi}m.json') as file:
             r = json.load(file)
-        out["OP_Values"].append(r['mean_osmotic_pressure'])
-        out["OP_Errors"].append(r['uncertainty_osmotic_pressure'])
-        out["OC_Values"].append(r['mean_osmotic_coefficient'])
-        out["OC_Errors"].append(r['uncertainty_osmotic_coefficient'])
+        for name, key in keys.items():
+            out[name].append(r.get(key))
     return out
 
 
@@ -706,15 +862,19 @@ def prepare_context(cfg: FBPConfig) -> FBPContext:
 
 
 def load_experimental(cfg: FBPConfig, ctx: FBPContext):
-    """Experimental molality (x-axis), osmotic coefficient and osmotic pressure for every molality of the salt."""
-    rows = salt_rows(ctx.SD, ctx.salt)
-    exp_molalities = [r.molality for r in rows]
-    yexpOC = [r.osmotic_coefficient for r in rows]
-    yexpOP = []
-    for r in rows:
-        op = osm_experimental(r.osmotic_coefficient, ctx.vant_hoff, molarity=r.molarity * molar, T=ctx.T * kelvin)
-        yexpOP.append(op.value_in_unit(bar))
-    return exp_molalities, yexpOC, yexpOP
+    """Experimental curves, [(label, molality, molal osmotic coefficient)], and warnings for the targets."""
+    segments = benchmark.curve(ctx.salt, ctx.T, cfg.literature_dir)
+    at_targets = benchmark.lookup(ctx.salt, cfg.molalities, ctx.T, cfg.literature_dir)
+    warnings = list(at_targets["warnings"])
+    setup = getattr(ctx.SD, "SETUP_EXPERIMENTAL", None)
+    if setup and setup.get("backup"):
+        warnings.append("This system was SET UP without experimental data (ideal-ion backup, phi = 1). "
+                        "Data added later are used for comparison only; the system was not rebuilt.")
+    if segments and abs(ctx.T - benchmark.T_HAMER_WU) > benchmark.HW_T_TOLERANCE:
+        warnings.append(f"The approximate experimental pressure uses the density of water at 25 C, not at {ctx.T} K.")
+    for text in warnings:
+        print(f"[experimental] WARNING: {text}", flush=True)
+    return segments
 
 
 def resolve_pairs(cfg: FBPConfig, ctx: FBPContext, ions):
@@ -917,6 +1077,26 @@ def compute_and_save_results(cfg: FBPConfig, ctx: FBPContext, us, ions):
             prog.step(f"{mi1} m (conc {ci}/{len(cfg.molalities)}) rep {i + 1}/{cfg.N_replicates}")
         replicate_results[key] = replicate_analysis(results[key], mi1)
 
+        print(f"  {mi1} m: measuring the central molality (all frames)", flush=True)
+        molalities = [core_molality(ui, ionsi, ctx.z_center, ctx.delta_z, ctx.vant_hoff, cfg.core_margin_nm)
+                      for ui, ionsi in zip(us[mi], ions[mi])]
+        molal = molal_results(cfg, ctx, [r['os_press_mean'].value_in_unit(bar) for r in results[key]],
+                              molalities)
+        for i, r in enumerate(results[key]):
+            r['core_molality'] = float(molalities[i])
+            r['os_coeff_molal'] = None if molal["phi"] is None else molal["phi"][i]
+            r['os_coeff_molal_pure_water_Vw'] = None if molal["phi_pure"] is None else molal["phi_pure"][i]
+            r['Vw_cm3_mol'] = None if molal["vw"] is None else molal["vw"][i]
+        summary = molal_summary(cfg, ctx, molalities, molal)
+        replicate_results[key].update(summary)
+        for text in summary["warnings"]:
+            print(f"[experimental] WARNING: {text}", flush=True)
+        if summary["mean_osmotic_coefficient_molal"] is not None:
+            print(f"central molality {summary['mean_core_molality']:.3f} +/- "
+                  f"{summary['uncertainty_core_molality']:.3f} mol/kg; molal osmotic coefficient "
+                  f"{summary['mean_osmotic_coefficient_molal']:.3f} +/- "
+                  f"{summary['uncertainty_osmotic_coefficient_molal']:.3f} ({summary['Vw_source']})")
+
     print("Writing results_*.json / final_results_*.json ...", flush=True)
     for key, data in results.items():
         with open(ctx.out_dirs[key[:-1]] / f"results_{key}.json", "w") as f:
@@ -935,59 +1115,94 @@ def _annotate_sem(x, y, err, nd):
                          fontsize=11, color='darkmagenta')
 
 
-def _plot_ocs_ops(cfg: FBPConfig, ctx: FBPContext, mols, exp_molalities, yexpOC, yexpOP, ocs_path, ops_path):
-    """Osmotic coefficient and osmotic pressure vs MOLALITY (mol/kg) for the molalities `mols`."""
+def _plot_experimental(segments, ctx, pressure=False):
+    for index, (label, m, phi) in enumerate(segments):
+        y = benchmark.pressure_from_phi(phi, ctx.vant_hoff, m, ctx.T) if pressure else phi
+        name = f"Experimental pressure\n({label} $\\phi$; approximate)" if pressure else f"Experimental ({label})"
+        plt.plot(m, y, marker="os^D"[index % 4], linestyle='-', color='black' if index == 0 else '0.35',
+                 label=name, linewidth=3, markersize=8)
+
+
+def _plot_note(segments, fbp_results, molal):
+    """Short text for the corner of a summary plot."""
+    lines = [WATER_REGION_NOTE]
+    if molal:
+        for source in dict.fromkeys(s for s in fbp_results["Vw_Sources"] if s):
+            lines.append(f"$V_w$: {source}")
+    if not segments:
+        lines.append("WARNING: no experimental data (see log)")
+    elif any(v is None for v in fbp_results["Experimental_At_Core"]):
+        lines.append("WARNING: no experimental value at a simulated\nconcentration (see log)")
+    return "\n".join(lines)
+
+
+def _plot_ocs_ops(cfg: FBPConfig, ctx: FBPContext, mols, segments, ocs_path, ops_path):
+    """Osmotic coefficient (molal) and osmotic pressure at the MEASURED central molality, for `mols`."""
     SMALL_SIZE, MEDIUM_SIZE, BIGGER_SIZE = 14, 18, 20
     fbp_results = load_results(mols, ctx.out_dirs)
     k_title = f"{ctx.k_nm2:g} kJ/mol/nm$^2$"
+    x = [m if m is not None else target for m, target in zip(fbp_results['Core_Molality'], mols)]
+
+    def box(molal):
+        plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal), transform=plt.gca().transAxes,
+                       fontsize=10, ha="right", va="bottom",
+                       bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
 
     plt.rcParams.update({'font.size': 16})
     fig = plt.figure(figsize=(9.0, 10.0))
-    plt.plot(exp_molalities, yexpOC, marker='o', linestyle='-', color='black',
-             label='Experimental (Hamer & Wu)', linewidth=3, markersize=8)
+    _plot_experimental(segments, ctx)
     n_rep = cfg.N_replicates
-    plt.errorbar(mols, fbp_results['OC_Values'], yerr=fbp_results['OC_Errors'], fmt='o', linestyle='-',
-                 color='magenta', capsize=8, linewidth=3, markersize=8,
-                 label=f"Flat-bottom Potentials - OpenFF\nSEM over {n_rep} replicates "
-                       f"{_fmt_err_range(fbp_results['OC_Errors'], 3)}")
-    _annotate_sem(mols, fbp_results['OC_Values'], fbp_results['OC_Errors'], 3)
-    plt.xlim(0, max(mols) + 0.3)
+    have = [i for i, v in enumerate(fbp_results['OC_Molal_Values']) if v is not None]
+    if have:
+        values = [fbp_results['OC_Molal_Values'][i] for i in have]
+        errors = [fbp_results['OC_Molal_Errors'][i] for i in have]
+        plt.errorbar([x[i] for i in have], values, yerr=errors, fmt='o', linestyle='-',
+                     color='magenta', capsize=8, linewidth=3, markersize=8,
+                     label=f"Flat-bottom Potentials - OpenFF (molal)\nSEM over {n_rep} replicates "
+                           f"{_fmt_err_range(errors, 3)}")
+        _annotate_sem([x[i] for i in have], values, errors, 3)
+    else:
+        plt.gca().text(0.5, 0.5, "WARNING: molal coefficient unavailable (see log)", ha="center",
+                       transform=plt.gca().transAxes, color="darkred")
+    plt.xlim(0, max(x) + 0.3)
     plt.xlabel("Concentration (mol/kg)", fontsize=MEDIUM_SIZE)
     plt.ylabel("Osmotic Coefficients", fontsize=MEDIUM_SIZE)
     plt.title(f'FBP - Osmotic Coefficients {ctx.salt} + {cfg.water}, k={k_title}', fontsize=BIGGER_SIZE)
-    plt.legend(prop={'size': 16}, loc='upper left')
+    if segments or have:
+        plt.legend(prop={'size': 16}, loc='upper left')
+    box(molal=True)
     plt.grid()
     _finish(fig, str(ocs_path), 150)
 
     fig = plt.figure(figsize=(10, 9))
-    plt.plot(exp_molalities, yexpOP, marker='o', linestyle='-', color='black',
-             label='Experimental (Hamer & Wu)', linewidth=3, markersize=8)
-    plt.errorbar(mols, fbp_results['OP_Values'], yerr=fbp_results['OP_Errors'], fmt='o', linestyle='-',
+    _plot_experimental(segments, ctx, pressure=True)
+    plt.errorbar(x, fbp_results['OP_Values'], yerr=fbp_results['OP_Errors'], fmt='o', linestyle='-',
                  color='magenta', capsize=8, linewidth=3, markersize=8,
                  label=f"Flat-bottom Potentials - OpenFF\nSEM over {n_rep} replicates "
                        f"{_fmt_err_range(fbp_results['OP_Errors'], 2)} bar")
-    _annotate_sem(mols, fbp_results['OP_Values'], fbp_results['OP_Errors'], 2)
+    _annotate_sem(x, fbp_results['OP_Values'], fbp_results['OP_Errors'], 2)
     plt.xlabel("Concentration (mol/kg)", fontsize=MEDIUM_SIZE)
     plt.ylabel("Osmotic Pressure (bar)", fontsize=MEDIUM_SIZE)
     plt.title(f'FBP - Osmotic Pressure {ctx.salt} + {cfg.water}, k={k_title}', fontsize=BIGGER_SIZE)
     plt.legend()
+    box(molal=False)
     plt.grid()
     _finish(fig, str(ops_path), 150)
 
 
-def plot_results(cfg: FBPConfig, ctx: FBPContext, exp_molalities, yexpOC, yexpOP):
+def plot_results(cfg: FBPConfig, ctx: FBPContext, segments):
     """ocs.png / ops.png in each <ktag>_<mi>m folder (that molality vs experiment); when several molalities were
     run, also ocs_<ktag>_<mi>m_<mi>m.png / ops_... with all of them in the base results folder."""
     prog = Progress("final plots", len(cfg.molalities))
     for mol in cfg.molalities:
         mi, _ = mol_keys(mol)
         prog.step(f"{mol_keys(mol)[1]} m ocs/ops")
-        _plot_ocs_ops(cfg, ctx, [mol], exp_molalities, yexpOC, yexpOP,
+        _plot_ocs_ops(cfg, ctx, [mol], segments,
                       ctx.out_dirs[mi] / "ocs.png", ctx.out_dirs[mi] / "ops.png")
     if len(cfg.molalities) > 1:
         tag = "_".join([ctx.ktag] + [f"{mol_keys(m)[0]}m" for m in cfg.molalities])
         base = next(iter(ctx.out_dirs.values())).parent
-        _plot_ocs_ops(cfg, ctx, list(cfg.molalities), exp_molalities, yexpOC, yexpOP,
+        _plot_ocs_ops(cfg, ctx, list(cfg.molalities), segments,
                       base / f"ocs_{tag}.png", base / f"ops_{tag}.png")
 
 
@@ -1019,7 +1234,7 @@ def run(cfg: FBPConfig):
     check_pymbar()
     stage("read salt_data / set up walls")
     ctx = prepare_context(cfg)
-    exp_molalities, yexpOC, yexpOP = load_experimental(cfg, ctx)
+    segments = load_experimental(cfg, ctx)
     stage("open trajectories")
     us, ions = load_trajectories(cfg, ctx)
     resolve_pairs(cfg, ctx, ions)
@@ -1031,7 +1246,7 @@ def run(cfg: FBPConfig):
     stage("osmotic pressure / coefficient per replicate")
     out = compute_and_save_results(cfg, ctx, us, ions)
     stage("final plots (SEM in legends)")
-    plot_results(cfg, ctx, exp_molalities, yexpOC, yexpOP)
+    plot_results(cfg, ctx, segments)
     print(f"\nDone in {_fmt_s(_time.time() - t_run)}", flush=True)
     print("Results in " + ", ".join(str(d) for d in ctx.out_dirs.values()))
     return out

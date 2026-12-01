@@ -37,6 +37,32 @@ On the cluster, from the runs folder (CPU job; array task = number of alpha term
 Results go to `<runs>/analysis/HP/<folder>/alpha<N>/`. `--record` (applies to 2 alphas only) reports the result at the
 target molality to the experiment tracker.
 
+## What is reported
+
+In `<salt>_final_results_<m>m.csv` (maximum-likelihood fit):
+
+- **Molal osmotic coefficient**: the main result, and the one comparable with experimental values. It is the
+  molal description from the thermodynamic extras.
+- **Molar coefficient** Pi/(nu c R T): kept for reference; do not compare it with experiment.
+- **Errors** are the standard error over replicates (SEM), not 95 % intervals. For the molal value, every
+  replicate gets its own fit and its own measured water profile. `Replicates in molal SEM` says how many
+  replicate curves reach that molality.
+- The bootstrap half-widths are kept in separate columns. In the first 14.4 nm NaCl runs they were several
+  times smaller than the replicate SEM for the maximum-likelihood fit, so they are likely too narrow.
+
+Plot legends give the SEM at the target molality, or at the highest molality that every replicate reaches
+below it. The molal curves and SEMs of all three fits are saved in `molal_<salt>_<m>m_<N>alphas.npz`.
+
+## Experimental comparison
+
+Experimental values come from [`Benchmark/experimental.py`](../../Benchmark/experimental.py), not from the
+salt data file: Hamer & Wu (molal) first, then your files in
+[`literature_references/`](../../literature_references/README.md). The salt data file only sets which
+molalities appear in the results table. Missing values stay blank, with a warning in the log, in
+`experimental_<salt>_<m>m.json` and on the plots; the simulation results are reported either way.
+The experimental pressure is **approximate**: phi x nu x m x 0.99705 kg/L x R x T. The water-region
+(reservoir) pressure is not fully corrected, and the plots say so.
+
 ## Not yet updated for the new simulations
 
 The calculations are still those of the previous workflow. `run_hp.py` passes A, the compressibility and k;
@@ -44,8 +70,7 @@ the other items below still apply:
 
 - **A** (Debye-Hueckel slope): the module default is `dielectric_constant=59.1` (TIP4P/2005). Pass the value
   for the water model that was simulated (`Simulate/pure_water.py` measures it).
-- **Pure-water density**: the 0.99705 g/cm^3 in `osm_experimental()` describes real water (experimental
-  curve) and should stay. The simulated water's density enters through the fitted `rho_w0` / `rho_w0_ref`.
+- **Pure-water density**: the simulated water's density enters through the fitted `rho_w0` / `rho_w0_ref`.
 - **Compressibility**: built in for TIP3P as 5.74e-5 /bar.
 - **Reference pressure**: eq 23 converts densities assuming the water reservoirs are at 1 bar.
 - **k**: taken from the `salt_data` file unless `k_override` is given; it is not read from the run records.
@@ -57,7 +82,6 @@ the other items below still apply:
   weighted replicate error bars very wrong.
 - Maximum-likelihood fit: the result depends on the starting point (up to about 0.2% in the osmotic
   coefficient in the check above). Its error bars differed by up to about 20% from the saved run.
-- 1 alpha: the density-based extras (including the molal coefficient) fail; the main results still run.
-- 3 alphas: the extras use only the first two molar alphas.
-- The main results table gives the molar osmotic coefficient, Pi/(nu c R T), while the experimental values
-  are molal. The molal coefficient is in the extras.
+- 1 alpha: the density-based extras fail, so there is no molal coefficient; molar results are written.
+- 3 alphas: the extras use only the first two molar alphas, so **molal values are unreliable**. They are not
+  blocked; the log and the molal plots carry a warning.

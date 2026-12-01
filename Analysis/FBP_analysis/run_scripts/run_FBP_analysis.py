@@ -87,6 +87,12 @@ DELTA_Z = 2.4 if OLD_RESULTS else None            # nm
 T       = 300.0 if OLD_RESULTS else None          # K
 N_PAIRS = "trajectory" if OLD_RESULTS else None   # ion pairs in the slab: None | "trajectory" | {3.5: 233}
 
+# --- experimental comparison (see Benchmark/experimental.py) -------------------------------------------------
+# Hamer & Wu is used first; put your own data in <repository>/literature_references for cases it lacks.
+# V_w (for the molal coefficient): thermo_curves_*.npz from a matching 2-alpha HP analysis, e.g.
+# "<runs>/analysis/HP/<run folder>/alpha2/thermo_curves_NaCl_35m.npz". None = pure TIP3P water (approximation).
+VW_HP_CURVES = None
+
 # --- figure label -----------------------------------------------------------
 WATER = "TIP3P"
 
@@ -104,7 +110,7 @@ def _main():
         ion1=ION1, ion2=ION2, center_atom1=CENTER1, center_atom2=CENTER2,
         k=K, delta_z=DELTA_Z, T=T, n_pairs=N_PAIRS,
         molalities=MOLALITIES, N_replicates=N_REPLICATES, water=WATER,
-        dz_nm=DZ_NM, nskip=NSKIP, profiles=PROFILES, out_dir=OUT_DIR,
+        dz_nm=DZ_NM, nskip=NSKIP, profiles=PROFILES, out_dir=OUT_DIR, vw_hp_curves=VW_HP_CURVES,
     ))
     print("Done.")
 

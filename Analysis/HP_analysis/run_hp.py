@@ -132,9 +132,11 @@ def main(argv=None):
         record_results.record_analysis(
             inputs["wdir"], inputs["record_names"], script=analysis.__file__, output_dir=out,
             results=dict(
-                oc_molar_ml=number(row["Osmotic Coefficient"]),
-                oc_molar_ml_95half=number(row["Osmotic Coefficient Error"]),
-                oc_molar_ml_replicate_sem=number(row["Osmotic Coefficient SEM (replicates)"]),
+                oc_molal_ml=number(row["Osmotic Coefficient (molal)"]),
+                oc_molal_ml_sem=number(row["Osmotic Coefficient SEM (molal)"]),
+                replicates_in_molal_sem=number(row["Replicates in molal SEM"]),
+                oc_molar_ml=number(row["Osmotic Coefficient (molar)"]),
+                oc_molar_ml_sem=number(row["Osmotic Coefficient SEM (molar)"]),
                 alphas=args.alphas, n_bootstraps=args.n_bootstraps))
         print("recorded for the tracker")
 

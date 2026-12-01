@@ -63,6 +63,12 @@ from openmm.unit import (
 
 import MDAnalysis as mda
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Benchmark"))
+import experimental as benchmark  # noqa: E402  (Hamer & Wu first, then literature_references/)
+
+WATER_REGION_NOTE = "water-region pressure not fully corrected"
+
 
 # ===========================================================================
 # PHYSICAL CONSTANTS
@@ -307,6 +313,19 @@ def _cached_bootstrap(name, key_parts, n_boot, worker, cache_dir, n_jobs, chunk=
             part.unlink()
         print(f"[cache] {name}: saved {final.name}")
     return profiles, params
+
+
+def plot_experimental(ax, segments, xmap=lambda x: x, nu=None, T=None, **style):
+    """Experimental points, one labelled series per source. With nu and T: the approximate pressure."""
+    pressure = nu is not None
+    for index, (label, m, phi) in enumerate(segments):
+        y = benchmark.pressure_from_phi(phi, nu, m, T) if pressure else phi
+        name = (f"Experimental pressure ({label} phi; approximate)" if pressure
+                else f"Experimental, molal ({label})")
+        look = dict(marker="os^D"[index % 4], linestyle="-", color="black" if index == 0 else "0.35",
+                    linewidth=2, markersize=5)
+        look.update(style)
+        ax.plot(xmap(np.asarray(m)), y, label=name, **look)
 
 
 def sem_over_replicates(stack):
@@ -871,6 +890,72 @@ def _sorted_curve(c, y):
     return c, y[idx]
 
 
+def replicate_profile(prof, i, molar_mass_salt):
+    """The measured_profiles() dict for replicate i alone."""
+    c_s, c_w = prof["cs_reps"][i], prof["cw_reps"][i]
+    rho = prof["rho_reps"][i]
+    m = np.where(c_w > 1e-6, c_s / (c_w * M_WATER_G_PER_MOL / 1000.0), np.nan)
+    return dict(z=prof["z"], rho=rho, c_s=c_s, c_w=c_w, m=m, rho_reps=[rho])
+
+
+def molal_with_replicate_sem(prof, pooled, replicates, molar_mass_salt, to_molal=None, **thermo_kw):
+    """Molal osmotic coefficient of every fit method, with the standard error over replicates.
+
+    pooled     : {method: dict(params, c_molar, op_bar, oc)} of the fit to all replicates together
+    replicates : {method: [(replicate index, same dict for that replicate's own fit), ...]}
+    Each replicate gets its own fit AND its own measured water/density profile, so its molal
+    coefficient is a complete, separate measurement. thermo_kw is passed to thermo_from_profiles.
+    Returns {method: dict(m, phi, sem, n, m_all)}: phi from the pooled fit on the grid m; sem and n =
+    standard error and number of replicates at each point; m_all = highest m that all replicates reach.
+    """
+    quiet = dict(thermo_kw, make_plots=False, verbose=False)
+    main = thermo_from_profiles(prof, None, "", "", molar_mass_salt, methods=pooled, to_molal=to_molal, **quiet)
+    grid = main["m_grid"]
+    out = {}
+    for name in pooled:
+        curves, tops = [], []
+        for i, fit in replicates.get(name, []):
+            usable = (np.isfinite(fit["c_molar"]) & np.isfinite(fit["op_bar"])
+                      & (np.asarray(fit["c_molar"]) > 0))
+            if np.sum(usable) < 2:
+                print(f"[molal SEM] {name}: replicate {i} has no usable fitted curve - left out")
+                continue
+            rep_prof = replicate_profile(prof, i, molar_mass_salt)
+            one = thermo_from_profiles(rep_prof, None, "", "", molar_mass_salt, methods={name: fit},
+                                       to_molal=make_local_molal(rep_prof, M_WATER_G_PER_MOL), **quiet)
+            # stop where this replicate's own fitted curve ends (beyond it Pi would just be held flat)
+            top = min(one["m_grid"][-1], float(np.nanmax(make_local_molal(rep_prof, M_WATER_G_PER_MOL)(fit["c_molar"]))))
+            curve = np.interp(grid, one["m_grid"], one["res"][name]["phi_molal"], left=np.nan, right=np.nan)
+            curve[grid > top] = np.nan
+            curves.append(curve)
+            tops.append(top)
+        stack = np.array(curves) if curves else np.empty((0, grid.size))
+        n = np.sum(np.isfinite(stack), axis=0)
+        sem = np.full(grid.size, np.nan)
+        enough = n >= 2
+        if enough.any():
+            sem[enough] = np.nanstd(stack[:, enough], axis=0, ddof=1) / np.sqrt(n[enough])
+        pooled_molal = to_molal if to_molal is not None else make_local_molal(prof, M_WATER_G_PER_MOL)
+        keep = grid <= float(np.nanmax(pooled_molal(pooled[name]["c_molar"])))
+        out[name] = dict(m=grid[keep], phi=main["res"][name]["phi_molal"][keep], sem=sem[keep], n=n[keep],
+                         n_rep=len(curves), m_all=float(min(tops)) if tops else float("nan"))
+    return out
+
+
+def sem_text(m, sem, target, m_all=None, fmt=".3f"):
+    """'SEM 0.007 at 3.33 mol/kg': the SEM at the target molality, or at the highest molality below it
+    that the curve (and, if m_all is given, every replicate) reaches."""
+    m, sem = np.asarray(m, float), np.asarray(sem, float)
+    ok = np.isfinite(m) & np.isfinite(sem)
+    if m_all is not None and np.isfinite(m_all):
+        ok &= m <= m_all
+    if not ok.any():
+        return "SEM not available"
+    at = min(target, float(m[ok].max()))
+    i = np.flatnonzero(ok)[np.argmin(np.abs(m[ok] - at))]
+    return f"SEM {sem[i]:{fmt}} at {m[i]:.2f} mol/kg"
+
+
 # ---------------------------------------------------------------------------
 # the thermodynamic calculations (pure: profiles + fit results in, curves out)
 # ---------------------------------------------------------------------------
@@ -1165,6 +1250,7 @@ def run_analysis(
     kappa_eff_per_bar=None,         # eq 23 compressibility (None: built in for water="TIP3P" only); 0 = skip
     rho_w0_ref=None,                # pure-water density for eq 19 (None: the eq-22 intercept)
     reference=None,                 # optional dict of literature curves to draw (see thermo_from_profiles)
+    literature_dir=None,            # your experimental data (None: <repository>/literature_references)
     water_selection=None,           # MDAnalysis selection of the water oxygens (None: SOL/OW, HOH/O*, element O)
     n_jobs=None,                    # worker processes for the bootstraps (None: min(cpu_count, 8); 1: serial)
     use_cache=True,                 # reuse / store ion z-positions and bootstrap results under <out_dir>/cache
@@ -1283,17 +1369,38 @@ def run_analysis(
     # Experimental data
     # exp_concs is now in mol/kg (molality), read directly from key names.
     # ------------------------------------------------------------------
-    exp_concs, yexpOC = extract_experiment_data(salt_dict, f"{ion1}{ion2}")
-
-    yexpOP = []
-    for i, m in enumerate(exp_concs):
-        op_res = osm_experimental(
-            exp_osm_coeff=yexpOC[i],
-            vant_hoff=vantHoff,
-            molality=exp_concs[i],   # mol/kg
-            T=T * kelvin,
-        )
-        yexpOP.append(op_res.value_in_unit(op_res.unit))
+    # salt_data only supplies the molalities of the results table. Experimental values come from
+    # Benchmark/experimental.py: Hamer & Wu, then the user's literature_references files.
+    exp_concs, _ = extract_experiment_data(salt_dict, f"{ion1}{ion2}")
+    _salt = f"{ion1}{ion2}"
+    _table = benchmark.lookup(_salt, exp_concs, T, literature_dir)
+    _target = benchmark.lookup(_salt, [molality], T, literature_dir)
+    yexpOC = [float(v) for v in _table["phi"]]
+    yexpOP = [float(v) for v in benchmark.pressure_from_phi(_table["phi"], vantHoff, exp_concs, T)]
+    exp_segments = benchmark.curve(_salt, T, literature_dir)
+    exp_warnings = list(dict.fromkeys(_target["warnings"] + _table["warnings"]))
+    _setup = getattr(SD, "SETUP_EXPERIMENTAL", None)
+    if _setup and _setup.get("backup"):
+        exp_warnings.append("This system was SET UP without experimental data (ideal-ion backup, phi = 1). "
+                            "Data added later are used for comparison only; the system was not rebuilt.")
+    if exp_segments and abs(T - benchmark.T_HAMER_WU) > benchmark.HW_T_TOLERANCE:
+        exp_warnings.append("The approximate experimental pressure uses the density of water at 25 C, "
+                            f"not at {T} K.")
+    for _w in exp_warnings:
+        print(f"[experimental] WARNING: {_w}")
+    exp_note = ""
+    if not exp_segments:
+        exp_note = "WARNING: no experimental data (see log)"
+    elif not np.isfinite(_target["phi"][0]):
+        exp_note = f"WARNING: no experimental value at {molality:g} mol/kg (see log)"
+    elif _setup and _setup.get("backup"):
+        exp_note = "WARNING: system set up with ideal-ion backup (see log)"
+    with open(outdir / f"experimental_{_salt}_{_format_molality(molality)[0]}m.json", "w") as fh:
+        json.dump(dict(salt=_salt, temperature_K=T, target_molality=molality,
+                       target_osmotic_coefficient_molal=None if not np.isfinite(_target["phi"][0])
+                       else float(_target["phi"][0]),
+                       target_source=_target["source"][0], pressure_method=benchmark.PRESSURE_LABEL,
+                       warnings=exp_warnings, note=WATER_REGION_NOTE), fh, indent=2)
 
     # ------------------------------------------------------------------
     # Load trajectories
@@ -1346,7 +1453,9 @@ def run_analysis(
     _prof = measured_profiles(us, _ion_groups, dz_nm, _molar_mass_salt, water_selection)
     _rho_res = reservoir_density(_prof)
     reservoir_check(_rho_res, checks, reservoir_density_target, reservoir_density_tol)
-    _res_note = reservoir_note(_rho_res, reservoir_density_target)
+    _res_note = reservoir_note(_rho_res, reservoir_density_target) + "\n" + WATER_REGION_NOTE
+    if exp_note:
+        _res_note += "\n" + exp_note
     if legacy:
         def to_molal(c):
             return convert_profile_to_molal(c, N_water_mean, V_box_mean)
@@ -1692,7 +1801,7 @@ def run_analysis(
     # ------------------------------------------------------------------
     def _rep_curve(c, params):
         op_, oc_ = osmotic_pressure(c, params, nu=vantHoff, nterms=n_expansion_terms, T=T)
-        return np.asarray(c, dtype=float), np.asarray(op_), np.asarray(oc_)
+        return np.asarray(c, dtype=float), np.asarray(op_), np.asarray(oc_), np.asarray(params, dtype=float)
 
     def replicate_curves_hist(wtype, p0):
         out = []
@@ -1704,7 +1813,7 @@ def run_analysis(
                     (simpson(c_i / np.max(c_i), x=z_i) * np.max(c_i) - c_i) / c_i)
                 p_i = curve_fit(lambda xin, *t: calc_y(t, xin), xdata=c_i, ydata=y_values(z_i),
                                 p0=p0, sigma=sigma_)[0]
-                out.append(_rep_curve(c_i, p_i))
+                out.append((*_rep_curve(c_i, p_i), i_rep))
             except Exception as exc:
                 print(f"[replicate SEM] {wtype} fit failed for replicate {i_rep}: {exc}")
         return out
@@ -1717,7 +1826,7 @@ def run_analysis(
                 c_start = converge_c(p0, zs_i, cz_start="ideal", lim=0.001)
                 res_i = minimize(neglliter, p0, args=(zs_i, c_start, cnt_i), method="Nelder-Mead")
                 c_i = converge_c(res_i.x, zs_i, cz_start=c_start)
-                out.append(_rep_curve(c_i, res_i.x))
+                out.append((*_rep_curve(c_i, res_i.x), i_rep))
             except Exception as exc:
                 print(f"[replicate SEM] ML fit failed for replicate {i_rep}: {exc}")
         return out
@@ -1728,7 +1837,7 @@ def run_analysis(
         if len(curves) < 2:
             return nan, nan.copy()
         oc_g, op_g = [], []
-        for c_i, op_i, oc_i in curves:
+        for c_i, op_i, oc_i, *_ in curves:
             o = np.argsort(c_i)
             oc_g.append(np.interp(c_main, c_i[o], oc_i[o], left=np.nan, right=np.nan))
             op_g.append(np.interp(c_main, c_i[o], op_i[o], left=np.nan, right=np.nan))
@@ -1848,46 +1957,40 @@ def run_analysis(
         op_sig = 0.5 * (percentiles_op["1s"][1] - percentiles_op["1s"][0])
         alpha = np.min([1, 100.0 / len(ocs)])
         oc_sem, op_sem = rep_sem_on_grid(rep_curves or [], bcs[0])
-        sem_label = f"± SEM, n={len(rep_curves or [])} replicates"
+        usable = [r for r in (rep_curves or []) if np.isfinite(r[2]).any()]   # a failed fit can give all-NaN
+        n_curves = len(usable)
+        if n_curves < len(rep_curves or []):
+            print(f"[replicate SEM] {title}: only {n_curves} of {len(rep_curves)} replicate fits give a curve")
+        m_all = float(to_molal(np.array([min(np.max(r[0]) for r in usable)]))[0]) if n_curves else None
 
         # Convert molar concentration axis → molal for plots
         bcs_0_molal = to_molal(bcs[0])
         avec_molal  = to_molal(avec)
         bcs_molal   = [to_molal(c) for c in bcs[1:]]
 
-        # Osmotic coefficient plot (molal x-axis)
-        fig, ax = plt.subplots()
-        ax.set_title(f"Osmotic Coefficients: {title}")
-        for c_m, oc in zip(bcs_molal, ocs):
-            ax.plot(c_m, oc, lw=0.1, alpha=alpha, c="m")
-        ax.errorbar(bcs_0_molal, opt_oc, yerr=oc_sig, errorevery=10, c="k", lw=1, label="all (bars: bootstrap ±1σ)")
-        ax.errorbar(avec_molal, ave_oc, yerr=oc_sig, errorevery=10, c="b", lw=1, label="repl. ave. (bars: bootstrap ±1σ)")
-        ax.fill_between(bcs_0_molal, opt_oc - oc_sem, opt_oc + oc_sem, color="r", alpha=0.6, lw=0, label=f"all {sem_label}")
-        ax.set_ylim(ylim)
-        ax.set_xlabel("Concentration (mol/kg)")
-        ax.set_ylabel("Osmotic coefficient")
-        ax.legend(); fig.tight_layout()
-        fig.savefig(f"{outdir}/oc_{title.replace(' ', '_')}_{ion1}{ion2}.png", dpi=150)
-        plt.close(fig)
-
-        # Osmotic pressure plot (molal x-axis)
-        fig, ax = plt.subplots()
-        ax.set_title(f"Osmotic Pressures: {title}")
-        for c_m, op in zip(bcs_molal, ops):
-            ax.plot(c_m, op, lw=0.1, alpha=alpha, c="m")
-        ax.errorbar(bcs_0_molal, opt_op, yerr=op_sig, errorevery=10, c="k", lw=1, label="all (bars: bootstrap ±1σ)")
-        ax.errorbar(avec_molal, ave_op, yerr=op_sig, errorevery=10, c="b", lw=1, label="repl. ave. (bars: bootstrap ±1σ)")
-        ax.fill_between(bcs_0_molal, opt_op - op_sem, opt_op + op_sem, color="r", alpha=0.6, lw=0, label=f"all {sem_label}")
-        ax.set_xlabel("Concentration (mol/kg)")
-        ax.set_ylabel("Osmotic pressure")
-        ax.legend(); fig.tight_layout()
-        fig.savefig(f"{outdir}/op_{title.replace(' ', '_')}_{ion1}{ion2}.png", dpi=150)
-        plt.close(fig)
+        for kind, main, ave, many, sem, ylabel, fmt in (
+                ("oc", opt_oc, ave_oc, ocs, oc_sem, "Osmotic coefficient, molar Π/(νcRT)", ".3f"),
+                ("op", opt_op, ave_op, ops, op_sem, "Osmotic pressure (bar)", ".2f")):
+            fig, ax = plt.subplots()
+            ax.set_title(f"{'Osmotic Coefficients' if kind == 'oc' else 'Osmotic Pressures'}: {title} (molar fit)")
+            for c_m, y in zip(bcs_molal, many):
+                ax.plot(c_m, y, lw=0.1, alpha=alpha, c="m")
+            ax.plot(bcs_0_molal, main, c="k", lw=1, label="all replicates together")
+            ax.plot(avec_molal, ave, c="b", lw=1, label="fit parameters of all data")
+            ax.fill_between(bcs_0_molal, main - sem, main + sem, color="r", alpha=0.6, lw=0,
+                            label=f"± SEM, n={n_curves} replicates ({sem_text(bcs_0_molal, sem, molality, m_all, fmt)})")
+            if kind == "oc":
+                ax.set_ylim(ylim)
+            ax.set_xlabel("Concentration (mol/kg)")
+            ax.set_ylabel(ylabel)
+            ax.legend(fontsize=8); fig.tight_layout()
+            fig.savefig(f"{outdir}/{kind}_{title.replace(' ', '_')}_{ion1}{ion2}.png", dpi=150)
+            plt.close(fig)
 
         results = dict(
             opt_op=opt_op, opt_oc=opt_oc, ave_op=ave_op, ave_oc=ave_oc,
             oc_std=oc_std, op_std=op_std, oc_sem=oc_sem, op_sem=op_sem,
-            n_rep=len(rep_curves or []),
+            n_rep=n_curves, m_all=m_all,
             percentiles_oc=percentiles_oc, percentiles_op=percentiles_op,
         )
         return results
@@ -1987,16 +2090,20 @@ def run_analysis(
                Ns=float(N_s), LxLy=float(LxLy), T=T, A=A, cmax_ideal=float(cmax_ideal),
                nrep=N_replicates, salt=_file_digest(salt_data_path), code=BOOTSTRAP_CODE_VERSION)
     _rf = None if cache_dir is None else cache_dir / f"mlfit_replicates_{_hash_key(_rk)}.npz"
+    _fields = ("c", "op", "oc", "params", "index")
+    rep_curves_ml = None
     if _rf is not None and _rf.exists():
         _d = np.load(_rf)
-        rep_curves_ml = [(_d[f"c{j}"], _d[f"op{j}"], _d[f"oc{j}"]) for j in range(int(_d["n"]))]
-        print(f"[cache] per-replicate ML fits loaded from {_rf.name}")
-    else:
+        if all(f"{a}{j}" in _d for j in range(int(_d["n"])) for a in _fields):   # older caches lack params
+            rep_curves_ml = [tuple(_d[f"{a}{j}"] for a in _fields[:4]) + (int(_d[f"index{j}"]),)
+                             for j in range(int(_d["n"]))]
+            print(f"[cache] per-replicate ML fits loaded from {_rf.name}")
+    if rep_curves_ml is None:
         rep_curves_ml = replicate_curves_ml(full_opt)
         if _rf is not None:
             cache_dir.mkdir(parents=True, exist_ok=True)
             np.savez(_rf, n=len(rep_curves_ml), **{f"{a}{j}": v for j, cv in enumerate(rep_curves_ml)
-                                                    for a, v in zip(("c", "op", "oc"), cv)})
+                                                    for a, v in zip(_fields, cv)})
     ml_osmotic = plot_osmotic_coefficients(
         bparams_ml, bprofiles_ml, [full_opt], c_opt_sparse_all,
         title="Maximum Likelihood", ylim=[0.9, 1.2], rep_curves=rep_curves_ml,
@@ -2023,42 +2130,79 @@ def run_analysis(
         np.array([av_maxconcs]))[0]
     print(f"Average maximum concentration {av_maxconcs_molal:.2f} mol/kg")
 
-    # ------------------------------------------------------------------
-    # Osmotic results table
-    # ------------------------------------------------------------------
-    def calculate_osmotic_properties(target_values, percentiles_oc, percentiles_op, c_opt, opt_oc, opt_op,
-                                     oc_sem=None, op_sem=None):
-        results_ = dict(
-            osmotic_coefficient=[], osmotic_coefficient_error=[],
-            osmotic_pressure=[], osmotic_pressure_error=[],
-            osmotic_coefficient_sem_replicates=[], osmotic_pressure_sem_replicates=[],
-        )
-        c_top = np.nanmax(c_opt)
-        for tv in target_values:
-            if tv > 1.02 * c_top:
-                for _k in results_:
-                    results_[_k].append(float("nan"))
-                print(f"Target {tv:.2f} mol/kg is beyond the curve (max {c_top:.2f}) - left blank")
-                continue
-            ci, cv = find_closest(c_opt, tv)
-            y_oc = opt_oc[ci]
-            u_oc = (percentiles_oc["95"][1][ci] - percentiles_oc["95"][0][ci]) / 2
-            y_op = opt_op[ci]
-            u_op = (percentiles_op["95"][1][ci] - percentiles_op["95"][0][ci]) / 2
-            results_["osmotic_coefficient"].append(float(y_oc))
-            results_["osmotic_coefficient_error"].append(float(u_oc))
-            results_["osmotic_pressure"].append(float(y_op))
-            results_["osmotic_pressure_error"].append(float(u_op))
-            results_["osmotic_coefficient_sem_replicates"].append(float(oc_sem[ci]) if oc_sem is not None else float("nan"))
-            results_["osmotic_pressure_sem_replicates"].append(float(op_sem[ci]) if op_sem is not None else float("nan"))
-            print(f"Closest to {tv:.2f}: {cv:.2f} idx {ci}, OC: {y_oc:.3f}±{u_oc:.3f}, OP: {y_op:.3f}±{u_op:.3f}")
-        return results_
-
     # Convert simulation profiles to molal for the results table and plots
     c_opt_sparse_molal = to_molal(c_opt_sparse_all)
     bprofiles_uw_molal = to_molal(bprofiles_unweighted[0])
     bprofiles_w_molal  = to_molal(bprofiles_weighted[0])
     bprofiles_ml_molal = to_molal(bprofiles_ml[0])
+
+    # ------------------------------------------------------------------
+    # Molal osmotic coefficient (the one comparable with experiment), with replicate SEM
+    # ------------------------------------------------------------------
+    osmotic_by_method = {"unweighted": unweighted_osmotic, "weighted": weighted_osmotic,
+                         "maximum_likelihood": ml_osmotic}
+    fits = {
+        "unweighted": (result_unweighted[0], bprofiles_unweighted[0], rep_curves_uw),
+        "weighted": (result_weighted[0], bprofiles_weighted[0], rep_curves_w),
+        "maximum_likelihood": (full_opt, c_opt_sparse_all, rep_curves_ml),
+    }
+    molal = {}
+    molal_note = ""
+    try:
+        molal = molal_with_replicate_sem(
+            _prof,
+            pooled={n_: dict(params=p_, c_molar=c_, op_bar=osmotic_by_method[n_]["opt_op"],
+                             oc=osmotic_by_method[n_]["opt_oc"]) for n_, (p_, c_, _r) in fits.items()},
+            replicates={n_: [(i_, dict(params=pp, c_molar=cc, op_bar=op_, oc=oc_)) for cc, op_, oc_, pp, i_ in reps]
+                        for n_, (_p, _c, reps) in fits.items()},
+            molar_mass_salt=_molar_mass_salt, to_molal=to_molal, vant_hoff=vantHoff, T=T, A_fit=A,
+            kappa=kappa_eff_per_bar, rho_w0_ref=rho_w0_ref, water=water)
+    except Exception:
+        import traceback
+        print("[molal] FAILED - molal columns are left blank; molar results are unaffected:")
+        traceback.print_exc()
+    if molal and n_expansion_terms > 2:
+        molal_note = "WARNING: molal values leave out alpha3+; do not rely on them"
+        print(f"[molal] {molal_note}")
+
+    # ------------------------------------------------------------------
+    # Osmotic results table
+    # ------------------------------------------------------------------
+    def calculate_osmotic_properties(target_values, percentiles_oc, percentiles_op, c_opt, opt_oc, opt_op,
+                                     oc_sem=None, op_sem=None, molal_ml=None):
+        keys = ("osmotic_coefficient_molal", "osmotic_coefficient_molal_sem", "replicates_in_molal_sem",
+                "osmotic_coefficient_molar", "osmotic_coefficient_molar_sem",
+                "osmotic_pressure", "osmotic_pressure_sem",
+                "osmotic_coefficient_molar_bootstrap_95half", "osmotic_pressure_bootstrap_95half")
+        results_ = {key: [] for key in keys}
+        c_top = np.nanmax(c_opt)
+        for tv in target_values:
+            row_ = dict.fromkeys(keys, float("nan"))
+            if tv > 1.02 * c_top:
+                print(f"Target {tv:.2f} mol/kg is beyond the curve (max {c_top:.2f}) - left blank")
+            else:
+                ci, cv = find_closest(c_opt, tv)
+                row_.update(
+                    osmotic_coefficient_molar=float(opt_oc[ci]),
+                    osmotic_coefficient_molar_sem=float(oc_sem[ci]),
+                    osmotic_pressure=float(opt_op[ci]),
+                    osmotic_pressure_sem=float(op_sem[ci]),
+                    osmotic_coefficient_molar_bootstrap_95half=float(
+                        (percentiles_oc["95"][1][ci] - percentiles_oc["95"][0][ci]) / 2),
+                    osmotic_pressure_bootstrap_95half=float(
+                        (percentiles_op["95"][1][ci] - percentiles_op["95"][0][ci]) / 2))
+                if molal_ml and molal_ml["m"][0] <= tv <= molal_ml["m"][-1]:
+                    at = lambda y: float(np.interp(tv, molal_ml["m"], y))
+                    row_.update(osmotic_coefficient_molal=at(molal_ml["phi"]),
+                                osmotic_coefficient_molal_sem=at(molal_ml["sem"]),
+                                replicates_in_molal_sem=int(molal_ml["n"][np.argmin(np.abs(molal_ml["m"] - tv))]))
+                print(f"Closest to {tv:.2f}: {cv:.2f} idx {ci}, OC molal: "
+                      f"{row_['osmotic_coefficient_molal']:.3f} (SEM {row_['osmotic_coefficient_molal_sem']:.3f}), "
+                      f"OC molar: {row_['osmotic_coefficient_molar']:.3f} (SEM {row_['osmotic_coefficient_molar_sem']:.3f}), "
+                      f"OP: {row_['osmotic_pressure']:.2f} (SEM {row_['osmotic_pressure_sem']:.2f})")
+            for key in keys:
+                results_[key].append(row_[key])
+        return results_
 
     # exp_concs is already in mol/kg; bprofiles_ml_molal is also in mol/kg
     osmotic_results = calculate_osmotic_properties(
@@ -2066,145 +2210,138 @@ def run_analysis(
         ml_osmotic["percentiles_oc"], ml_osmotic["percentiles_op"],
         bprofiles_ml_molal, ml_osmotic["opt_oc"], ml_osmotic["opt_op"],
         oc_sem=ml_osmotic["oc_sem"], op_sem=ml_osmotic["op_sem"],
+        molal_ml=molal.get("maximum_likelihood"),
     )
+    osmotic_results.update(experimental_oc_molal=yexpOC, experimental_pressure_approximate=yexpOP,
+                           experimental_source=_table["source"])
 
-    # Save JSON / CSV
+    # Save JSON / CSV  (maximum-likelihood fit; molal is the coefficient comparable with experiment)
     json_results = json.dumps(format_dict(osmotic_results), indent=4)
     with open(f"{outdir}/{ion1}{ion2}_final_results_{mi}m.json", "w") as outfile:
         outfile.write(json_results)
 
+    columns = {
+        "Osmotic Coefficient (molal)": "osmotic_coefficient_molal",
+        "Osmotic Coefficient SEM (molal)": "osmotic_coefficient_molal_sem",
+        "Replicates in molal SEM": "replicates_in_molal_sem",
+        "Osmotic Coefficient (molar)": "osmotic_coefficient_molar",
+        "Osmotic Coefficient SEM (molar)": "osmotic_coefficient_molar_sem",
+        "Osmotic Pressure": "osmotic_pressure",
+        "Osmotic Pressure SEM": "osmotic_pressure_sem",
+        "Bootstrap 95% half-width, OC molar (likely too narrow)": "osmotic_coefficient_molar_bootstrap_95half",
+        "Bootstrap 95% half-width, OP (likely too narrow)": "osmotic_pressure_bootstrap_95half",
+    }
     csv_filename = f"{outdir}/{ion1}{ion2}_final_results_{mi}m.csv"
     with open(csv_filename, mode="w", newline="") as csvfile:
-        fieldnames = [
-            "Molality", "Osmotic Coefficient", "Osmotic Coefficient Error",
-            "Osmotic Pressure", "Osmotic Pressure Error",
-            "Osmotic Coefficient SEM (replicates)", "Osmotic Pressure SEM (replicates)",
-        ]
-        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+        extra = ["Experimental OC (molal)", "Experimental pressure, approximate (bar)", "Experimental source"]
+        writer = csv.DictWriter(csvfile, fieldnames=["Molality", *columns, *extra])
         writer.writeheader()
         for i, molality_key in enumerate(salt_dict[f"{ion1}{ion2}"].keys()):
-            writer.writerow({
-                "Molality": molality_key.split()[1],
-                "Osmotic Coefficient": _blank_nan(osmotic_results["osmotic_coefficient"][i]),
-                "Osmotic Coefficient Error": _blank_nan(osmotic_results["osmotic_coefficient_error"][i]),
-                "Osmotic Pressure": _blank_nan(osmotic_results["osmotic_pressure"][i]),
-                "Osmotic Pressure Error": _blank_nan(osmotic_results["osmotic_pressure_error"][i]),
-                "Osmotic Coefficient SEM (replicates)": osmotic_results["osmotic_coefficient_sem_replicates"][i],
-                "Osmotic Pressure SEM (replicates)": osmotic_results["osmotic_pressure_sem_replicates"][i],
-            })
+            writer.writerow({"Molality": molality_key.split()[1],
+                             **{name: _blank_nan(osmotic_results[key][i]) for name, key in columns.items()},
+                             extra[0]: _blank_nan(yexpOC[i]), extra[1]: _blank_nan(yexpOP[i]),
+                             extra[2]: _table["source"][i]})
     print(f"Results saved to {csv_filename}")
 
     # ------------------------------------------------------------------
-    # Final summary plots (molal x-axis)
+    # Final summary plots (molal x-axis). Bands are the standard error over replicates.
     # ------------------------------------------------------------------
     MEDIUM_SIZE, BIGGER_SIZE = 18, 20
-    # Note: c_opt_sparse_molal, bprofiles_*_molal already computed above.
-
-    lower_bound_95_oc, upper_bound_95_oc = ml_osmotic["percentiles_oc"]["95"]
-    lower_bound_95_op, upper_bound_95_op = ml_osmotic["percentiles_op"]["95"]
-
     N_i_last = int(round(N_s))          # measured, not a table lookup
-    SEM_LABEL = f"± SEM over replicates (n={ml_osmotic['n_rep']})"
+    n_rep_ml = ml_osmotic["n_rep"]
+    main_ml = molal.get("maximum_likelihood")
+
+    def sem_label(x, sem, m_all, fmt=".3f"):
+        return f"± SEM, n={n_rep_ml} replicates ({sem_text(x, sem, molality, m_all, fmt)})"
+
+    def oc_summary(ax, xmap):
+        """Molal coefficient (main) and molar coefficient, each with its replicate SEM."""
+        x_molar, y_molar, sem_molar = c_opt_sparse_molal, ml_osmotic["opt_oc"], ml_osmotic["oc_sem"]
+        if main_ml:
+            x, y, sem = main_ml["m"], main_ml["phi"], main_ml["sem"]
+            ax.plot(xmap(x), y, lw=2.5, color="darkgreen", label=f"{ff_used}: molal")
+            ax.fill_between(xmap(x), y - sem, y + sem, color="g", alpha=0.35, lw=0,
+                            label="molal " + sem_label(x, sem, main_ml["m_all"]))
+        ax.plot(xmap(x_molar), y_molar, lw=1.2, ls="--", color="0.45",
+                label="molar Π/(νcRT): do not compare with experiment")
+        ax.fill_between(xmap(x_molar), y_molar - sem_molar, y_molar + sem_molar, color="0.5", alpha=0.2, lw=0,
+                        label="molar " + sem_label(x_molar, sem_molar, ml_osmotic["m_all"]))
+        plot_experimental(ax, exp_segments, xmap)
+
+    title_tail = f"{ion1}{ion2}: Cmax {av_maxconcs_molal:.1f} mol/kg ({N_i_last} ion pairs)"
 
     # --- Osmotic coefficient vs molal ---
     plt.rcParams.update({"font.size": 16})
     fig, ax = plt.subplots(figsize=(9.0, 10.0))
-    ax.plot(exp_concs, yexpOC, marker="o", linestyle="-", color="black",
-            label="Experimental (Hamer & Wu)", linewidth=3, markersize=8)
-    ax.plot(c_opt_sparse_molal, ml_osmotic["opt_oc"], lw=2, label=f"{ff_used}", color="darkgreen")
-    ax.fill_between(c_opt_sparse_molal, lower_bound_95_oc, upper_bound_95_oc,
-                    color="g", alpha=0.2, label="95% CI (bootstrap)")
-    ax.fill_between(c_opt_sparse_molal, ml_osmotic["opt_oc"] - ml_osmotic["oc_sem"],
-                    ml_osmotic["opt_oc"] + ml_osmotic["oc_sem"], color="r", alpha=0.6, lw=0, label=SEM_LABEL)
+    oc_summary(ax, lambda x: x)
     ax.set_xlim(0, molality + 0.5)
-    ax.set_title(
-        f"HP using k={k_val:.2f} kJ/(mol·nm²) - {ion1}{ion2}: Cmax {av_maxconcs_molal:.1f} mol/kg ({N_i_last} ion pairs)",
-        fontsize=BIGGER_SIZE,
-    )
+    ax.set_title(f"HP using k={k_val:.2f} kJ/(mol·nm²) - {title_tail}"
+                 + (f"\n{molal_note}" if molal_note else ""), fontsize=BIGGER_SIZE if not molal_note else 13)
     ax.set_xlabel("Concentration (mol/kg)", fontsize=MEDIUM_SIZE)
-    ax.set_ylabel("Osmotic Coefficients", fontsize=MEDIUM_SIZE)
-    ax.legend(fontsize=12); ax.grid()
-    ax.text(0.02, 0.02, _res_note, transform=ax.transAxes, fontsize=9, va="bottom",
+    ax.set_ylabel("Osmotic Coefficient", fontsize=MEDIUM_SIZE)
+    ax.legend(fontsize=11); ax.grid()
+    ax.text(0.98, 0.02, _res_note, transform=ax.transAxes, fontsize=9, va="bottom", ha="right",
             bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
-    fig.savefig(f"{outdir}/{ion1}{ion2}_oc.png")
+    fig.savefig(f"{outdir}/{ion1}{ion2}_oc.png", bbox_inches="tight")
     plt.close(fig)
 
     # --- OC vs log(molal) ---
-    fig, ax = plt.subplots()
-    ax.plot(np.log(c_opt_sparse_molal), ml_osmotic["opt_oc"], label="Mean Profile", color="darkgreen")
-    ax.fill_between(np.log(c_opt_sparse_molal), lower_bound_95_oc, upper_bound_95_oc,
-                    color="g", alpha=0.2, label="95% CI (bootstrap)")
-    ax.fill_between(np.log(c_opt_sparse_molal), ml_osmotic["opt_oc"] - ml_osmotic["oc_sem"],
-                    ml_osmotic["opt_oc"] + ml_osmotic["oc_sem"], color="r", alpha=0.6, lw=0, label=SEM_LABEL)
-    ax.plot(np.log(exp_concs), yexpOC, marker="o", linestyle="-", color="black",
-            label="Experimental (Hamer & Wu)", linewidth=3, markersize=8)
+    fig, ax = plt.subplots(figsize=(9.0, 7.0))
+    oc_summary(ax, np.log)
     ax.set_xlabel("Log(Concentration mol/kg)")
-    ax.set_ylabel("Osmotic Coefficients")
+    ax.set_ylabel("Osmotic Coefficient")
+    if molal_note:
+        ax.set_title(molal_note, fontsize=11)
     ax.grid(); ax.legend(fontsize=9)
-    fig.savefig(f"{outdir}/{ion1}{ion2}_oc_log.png")
+    fig.savefig(f"{outdir}/{ion1}{ion2}_oc_log.png", bbox_inches="tight")
     plt.close(fig)
 
     # --- Osmotic pressure vs molal ---
     plt.rcParams.update({"font.size": 16})
     fig, ax = plt.subplots(figsize=(9.0, 10.0))
-    ax.plot(exp_concs, yexpOP, marker="o", linestyle="-", color="black",
-            label="Experimental (Hamer & Wu)", linewidth=3, markersize=8)
+    plot_experimental(ax, exp_segments, nu=vantHoff, T=T)
     ax.plot(c_opt_sparse_molal, ml_osmotic["opt_op"], lw=2, label=f"{ff_used}", color="darkgreen")
-    ax.fill_between(c_opt_sparse_molal, lower_bound_95_op, upper_bound_95_op,
-                    color="g", alpha=0.2, label="95% CI (bootstrap)")
     ax.fill_between(c_opt_sparse_molal, ml_osmotic["opt_op"] - ml_osmotic["op_sem"],
-                    ml_osmotic["opt_op"] + ml_osmotic["op_sem"], color="r", alpha=0.6, lw=0, label=SEM_LABEL)
+                    ml_osmotic["opt_op"] + ml_osmotic["op_sem"], color="g", alpha=0.35, lw=0,
+                    label=sem_label(c_opt_sparse_molal, ml_osmotic["op_sem"], ml_osmotic["m_all"], ".2f") + " bar")
     ax.set_xlim(0, molality + 0.5)
-    ax.set_title(
-        f"HP using k={k_val:.2f} kJ/(mol·nm²) - {ion1}{ion2}: Cmax {av_maxconcs_molal:.1f} mol/kg ({N_i_last} ion pairs)",
-        fontsize=BIGGER_SIZE,
-    )
+    ax.set_title(f"HP using k={k_val:.2f} kJ/(mol·nm²) - {title_tail}", fontsize=BIGGER_SIZE)
     ax.set_xlabel("Concentration (mol/kg)", fontsize=MEDIUM_SIZE)
     ax.set_ylabel("Osmotic Pressure (bar)", fontsize=MEDIUM_SIZE)
-    ax.legend(fontsize=12); ax.grid()
-    ax.text(0.02, 0.02, _res_note, transform=ax.transAxes, fontsize=9, va="bottom",
+    ax.legend(fontsize=11); ax.grid()
+    ax.text(0.98, 0.02, _res_note, transform=ax.transAxes, fontsize=9, va="bottom", ha="right",
             bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
-    fig.savefig(f"{outdir}/{ion1}{ion2}_op.png")
+    fig.savefig(f"{outdir}/{ion1}{ion2}_op.png", bbox_inches="tight")
     plt.close(fig)
 
-    # --- Comparison plot (molal) ---
-    fig, ax = plt.subplots()
-    for _o, _c, _col in ((unweighted_osmotic, bprofiles_uw_molal, "C0"), (weighted_osmotic, bprofiles_w_molal, "C1"),
-                         (ml_osmotic, bprofiles_ml_molal, "C2")):
-        ax.plot(_c, _o["opt_oc"] + _o["oc_sem"], color=_col, lw=0.8, ls=":")
-        ax.plot(_c, _o["opt_oc"] - _o["oc_sem"], color=_col, lw=0.8, ls=":")
-    ax.plot([], [], color="k", lw=0.8, ls=":", label=f"± SEM over replicates (n={ml_osmotic['n_rep']})")
-    ax.plot(bprofiles_uw_molal, unweighted_osmotic["opt_oc"], lw=1.5, label="unweighted (band: ±0.5 bootstrap σ)")
-    ax.fill_between(
-        bprofiles_uw_molal,
-        unweighted_osmotic["opt_oc"] + 0.5 * unweighted_osmotic["oc_std"],
-        unweighted_osmotic["opt_oc"] - 0.5 * unweighted_osmotic["oc_std"],
-        alpha=0.4,
-    )
-    ax.plot(bprofiles_w_molal, weighted_osmotic["opt_oc"], lw=1.5, label="weighted (band: ±0.5 bootstrap σ)")
-    ax.fill_between(
-        bprofiles_w_molal,
-        weighted_osmotic["opt_oc"] + 0.5 * weighted_osmotic["oc_std"],
-        weighted_osmotic["opt_oc"] - 0.5 * weighted_osmotic["oc_std"],
-        alpha=0.4,
-    )
-    ax.plot(bprofiles_ml_molal, ml_osmotic["opt_oc"], lw=1.5, label="maximum_likelihood (band: ±0.5 bootstrap σ)")
-    ax.fill_between(
-        bprofiles_ml_molal,
-        ml_osmotic["opt_oc"] + 0.5 * ml_osmotic["oc_std"],
-        ml_osmotic["opt_oc"] - 0.5 * ml_osmotic["oc_std"],
-        alpha=0.4,
-    )
-    ax.set_ylim([0.9, 1.3])
-    ax.legend()
+    # --- Comparison of the three fit methods (molal coefficient; molar if molal is unavailable) ---
+    plt.rcParams.update({"font.size": 11})
+    fig, ax = plt.subplots(figsize=(9.0, 6.5))
+    for method, c_molar_axis, colour in (("unweighted", bprofiles_uw_molal, "C0"),
+                                         ("weighted", bprofiles_w_molal, "C1"),
+                                         ("maximum_likelihood", bprofiles_ml_molal, "C2")):
+        o = osmotic_by_method[method]
+        if molal:
+            x, y, sem, m_all = (molal[method][key] for key in ("m", "phi", "sem", "m_all"))
+        else:
+            x, y, sem, m_all = c_molar_axis, o["opt_oc"], o["oc_sem"], o["m_all"]
+        ax.plot(x, y, lw=1.5, color=colour, label=f"{method} ({sem_text(x, sem, molality, m_all)})")
+        ax.fill_between(x, y - sem, y + sem, color=colour, alpha=0.3, lw=0)
+    plot_experimental(ax, exp_segments, markersize=4)
+    if exp_note:
+        ax.text(0.02, 0.02, exp_note, transform=ax.transAxes, fontsize=9, va="bottom", color="darkred")
+    ax.set_xlim(0, molality + 0.5)
+    ax.set_ylim([0.9, 1.3] if _salt == "NaCl" else None)
+    ax.legend(title=f"bands: ± SEM, n={n_rep_ml} replicates", fontsize=9)
     ax.set_xlabel("Concentration (mol/kg)")
-    ax.set_ylabel("Osmotic Coefficient")
-    ax.set_title(
-        f"Osmotic coefficient [molal]:\n{n_expansion_terms + 1} expansion "
-        f"terms with k={k_val:.2f}"
-    )
-    fig.savefig(f"{outdir}/comp_{want_tag}_{n_expansion_terms}_{eps:.2e}.pdf")
+    ax.set_ylabel(f"Osmotic coefficient ({'molal' if molal else 'molar'})")
+    ax.set_title(f"{n_expansion_terms + 1} fit parameters, k={k_val:.2f}" + (f"\n{molal_note}" if molal_note else ""))
+    fig.savefig(f"{outdir}/comp_{want_tag}_{n_expansion_terms}_{eps:.2e}.pdf", bbox_inches="tight")
     plt.close(fig)
+
+    if molal:
+        np.savez(f"{outdir}/molal_{ion1}{ion2}_{mi}m_{n_expansion_terms}alphas.npz",
+                 **{f"{n_}_{key}": np.asarray(v) for n_, d_ in molal.items() for key, v in d_.items()})
 
     # Same three curves as the PDF above, but as data, so they can be replotted
     # or compared across runs without rerunning the analysis.
@@ -2241,7 +2378,8 @@ def run_analysis(
                     "maximum_likelihood": dict(params=full_opt, c_molar=c_opt_sparse_all,
                                                op_bar=ml_osmotic["opt_op"], oc=ml_osmotic["opt_oc"]),
                 },
-                exp_molality=exp_concs, exp_oc=yexpOC, exp_op=yexpOP,
+                exp_molality=exp_concs, exp_oc=yexpOC if np.isfinite(yexpOC).any() else None,
+                exp_op=yexpOP if np.isfinite(yexpOP).any() else None,
                 to_molal=to_molal, prof=_prof, kappa=kappa_eff_per_bar, rho_w0_ref=rho_w0_ref,
                 reference=reference, rho_res=_rho_res, reservoir_target=reservoir_density_target,
             )
