@@ -135,7 +135,7 @@ def test_submit_commands_are_valid_dispatcher_arguments(campaign, monkeypatch):
     runs, plan = campaign
     row = track.read_plan(plan)[0]
     command = track.submit_commands(row)[0]
-    assert command.startswith("sbatch --job-name=case.1m --array=0-1 ")
+    assert command.startswith("sbatch --partition=blanca-shirts,blanca --qos=preemptable --job-name=case.1m --array=0-1 ")
     monkeypatch.chdir(runs)
     parsed = dispatch.parse_args(command.split("run_dispatch.sbatch ")[1].split() + ["--rep_index", "1"])
     assert parsed.name == "case" and parsed.replicates == [1]

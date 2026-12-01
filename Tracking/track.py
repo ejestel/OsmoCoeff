@@ -380,6 +380,10 @@ def refresh(runs_root, plan=DEFAULT_PLAN, queue="read"):
 # =========================
 # Submit commands
 # =========================
+# every sbatch command we print carries these (CU Boulder preemptable nodes)
+SLURM_FLAGS = "--partition=blanca-shirts,blanca --qos=preemptable"
+
+
 def submit_commands(row, repo="$REPO") -> list:
     if row["confirmed"] != "yes":
         raise SystemExit(f"{row['experiment']} is not confirmed in the plan (confirmed={row['confirmed']!r}). "
@@ -387,7 +391,7 @@ def submit_commands(row, repo="$REPO") -> list:
     commands = []
     for molality in map(float, row["molalities"].split()):
         mi = dispatch.format_molality(molality)
-        parts = [f"sbatch --job-name={job_name(row['run_folder'], mi)} --array=0-{int(row['replicates']) - 1}",
+        parts = [f"sbatch {SLURM_FLAGS} --job-name={job_name(row['run_folder'], mi)} --array=0-{int(row['replicates']) - 1}",
                  f"{repo}/Simulate/slurm/run_dispatch.sbatch -n {row['run_folder']}",
                  f"-s {row['salt']} -ci {row['centers']} -w {row['water']} -m {molality:g} -r {row['restraint']}",
                  f"-ff {row['force_fields']} --salt_data {row['salt_data']}"]

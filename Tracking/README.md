@@ -32,8 +32,8 @@ python Tracking/track.py --commands HP_180_k1
 
 prints the `sbatch` commands for an experiment (one job array per concentration). It does not submit
 them. Using these commands keeps the runs consistent with the plan, and their job names
-(`<run_folder>.<molality>m`, array task = replicate) let the tracker recognise queued jobs. Add
-`--partition=blanca --qos=preemptable` after `sbatch` for preemptable nodes.
+(`<run_folder>.<molality>m`, array task = replicate) let the tracker recognise queued jobs. Every printed command includes
+`--partition=blanca-shirts,blanca --qos=preemptable`.
 
 ## Statuses
 

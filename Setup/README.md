@@ -52,7 +52,7 @@ Without a GPU, leave out `--require-gpu`; the CUDA test is then reported as skip
 On a Slurm cluster, submit the check as a batch job:
 
 ```bash
-sbatch Setup/check_gpu.sbatch
+sbatch --partition=blanca-shirts,blanca --qos=preemptable Setup/check_gpu.sbatch
 ```
 
 The `#SBATCH` lines and the default environment path are for CU Boulder's `blanca-shirts` nodes.
@@ -123,5 +123,5 @@ may have different GPUs or drivers, so run the check at the start of each job on
 To use a preemptable node on the CU Boulder cluster:
 
 ```bash
-sbatch --partition=blanca --qos=preemptable Setup/check_gpu.sbatch
+sbatch --partition=blanca-shirts,blanca --qos=preemptable Setup/check_gpu.sbatch
 ```

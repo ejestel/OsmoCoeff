@@ -232,3 +232,7 @@ __marimo__/
 *_system.xml
 *_state.xml
 slurm_codes/
+
+# analysis outputs
+Analysis/**/results/
+Analysis/**/cache/

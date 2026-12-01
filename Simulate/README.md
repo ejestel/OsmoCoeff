@@ -38,12 +38,12 @@ installed force fields. Lz, T, k, `delta_z` and z0 come from the salt data file 
 dispatcher with the arguments you give it. Submit it from the run folder (the one with `structures/`):
 
 ```bash
-sbatch $REPO/Simulate/slurm/run_dispatch.sbatch -n <name> ... --rep_index 0
+sbatch --partition=blanca-shirts,blanca --qos=preemptable $REPO/Simulate/slurm/run_dispatch.sbatch -n <name> ... --rep_index 0
 ```
 
 The log is `<job name>_<job id>.log` in the run folder; a requeued job appends to it. The `#SBATCH`
 lines are for CU Boulder's `blanca-shirts`; change them for another cluster. Keep run folders outside
-the repository. `sbatch Tests/run_tests.sbatch` (from the repository root) runs the tests on a GPU.
+the repository. `sbatch --partition=blanca-shirts,blanca --qos=preemptable Tests/run_tests.sbatch` (from the repository root) runs the tests on a GPU.
 
 ## Stages and box
 
@@ -118,7 +118,7 @@ The differences: no ions or restraint, and an **isotropic** barostat (1.01325 ba
 
 ```bash
 # on the cluster, from the runs folder: four independent replicates
-sbatch --array=0-3 $REPO/Simulate/slurm/run_pure_water.sbatch -n PURE_WATER_TIP3P
+sbatch --partition=blanca-shirts,blanca --qos=preemptable --array=0-3 $REPO/Simulate/slurm/run_pure_water.sbatch -n PURE_WATER_TIP3P
 # when they have finished
 python $REPO/Simulate/pure_water.py --summary PURE_WATER_TIP3P
 ```
