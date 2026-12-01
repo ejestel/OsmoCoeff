@@ -15,6 +15,7 @@ It targets 64-bit Linux. GPU runs need an NVIDIA GPU.
 | `lock/osmocoeff-pip.txt` | Exact pip package versions |
 | `check_environment.py` | Checks water, ion and net charges, and CUDA |
 | `check_gpu.sbatch` | Runs the check as a one-GPU Slurm job |
+| `check_cluster_setup.sh` | Read-only check that the cluster folders are set up as expected before submitting runs (originals moved, new boxes and code in place) |
 
 ## Install
 
