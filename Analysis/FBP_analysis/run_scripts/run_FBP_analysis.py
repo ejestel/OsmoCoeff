@@ -65,8 +65,8 @@ class _Tee:
 # The setup writes ONE salt data file per molality, so analyse one molality at a time (MOLALITIES below).
 RUNS        = "../../../OsmoCoeff_runs"
 SALT_DATA   = f"{RUNS}/structures/salt_data_48x48x144_thirds.py"     # the file the simulation used
-RESULTS_DIR = RUNS + "/FBP_NaCl_TIP3P_144_thirds/result_files/{ktag}_{mi}m"
-OUT_DIR     = RUNS + "/analysis/FBP/FBP_NaCl_TIP3P_144_thirds"       # each run writes into OUT_DIR/<ktag>_<mi>m/
+RESULTS_DIR = RUNS + "/FBP_NaCl_TIP3P_144_v1/result_files/{ktag}_{mi}m"
+OUT_DIR     = RUNS + "/analysis/FBP/FBP_NaCl_TIP3P_144_v1"       # each run writes into OUT_DIR/<ktag>_<mi>m/
 
 ION1, ION2       = "Na", "Cl"        # capitalisation must match the topology / salt_data ("NaCl")
 CENTER1, CENTER2 = "Na", "Cl"        # central atom (element) of each ion (NH4 -> "N", NO3 -> "N")

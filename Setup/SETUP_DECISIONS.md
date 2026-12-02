@@ -3,9 +3,9 @@
 Notes for writing the methodology. Everything here is dated, and each number says where it comes from.
 Status of this file: written 2026-12-01, when the setup described here became the **only** setup. Everything
 is now built this way; a different setup would be a different program, kept in `history/`, not an option.
-Files and folders made before the setup lost its working name "thirds" keep that word in their names
-(for example `HP_NaCl_TIP3P_144_thirds`, `salt_data_48x48x144_thirds.py`, structure suffix `th`), because the run
-records refer to them.
+The run folders of version 1 are named `*_v1` (renamed from `*_thirds`, an earlier working name). Its salt data
+file (`salt_data_48x48x144_thirds.py`), design record and structure suffix `th` keep the old word, because the
+run records refer to them.
 
 **Versions of the setup.** Two versions exist, both from 2026-12-01.
 
@@ -14,7 +14,7 @@ records refer to them.
 | Pressure | barostat 1.01325 bar; the water regions ended about 60 bar below atmospheric | barostat = 1.01325 bar + mean restraint pressure (58.6 bar HP, 62.6 bar FBP, written by the setup), so the water regions sit near 1 atm |
 | Salt volume in the design | experimental, 20.3 cm^3/mol | simulated, 17.4 cm^3/mol (measured in version 1's runs) |
 | 14.4 nm, NaCl 3.5 mol/kg | 216 pairs, 10690 waters, HP `k` 0.8096 | **219 pairs, 10760 waters, HP `k` 0.7963** |
-| Runs | `HP_NaCl_TIP3P_144_thirds`, `FBP_NaCl_TIP3P_144_thirds` (`HP_144_prev`, `FBP_144_prev` in the plan); sections 4 and 5 describe these | `HP_NaCl_TIP3P_144`, `FBP_NaCl_TIP3P_144` (`HP_144`, `FBP_144`); boxes built, not run yet |
+| Runs | `HP_NaCl_TIP3P_144_v1`, `FBP_NaCl_TIP3P_144_v1` (`HP_144_v1`, `FBP_144_v1` in the plan); sections 4 and 5 describe these | `HP_NaCl_TIP3P_144`, `FBP_NaCl_TIP3P_144` (`HP_144`, `FBP_144`); boxes built, not run yet |
 
 Version 2 becomes the setup for everything else only if its 14.4 nm runs pass the checks in section 7. Version 1's runs then move to `history/`. The same boxes are also run with the barostat at 1.01325 bar (`HP_144_p1atm`, `FBP_144_p1atm`), which isolates the effect of the pressure treatment (section 7).
 
@@ -379,7 +379,7 @@ effect", not "no effect". The `*_p1atm` runs are not part of the check of sectio
 | Ion templates (`.pdb` and `.sdf`) and measured salt volumes used by the setup | `Setup/templates/`, `Setup/data/simulated_salt_volumes.json` |
 | Plan of runs | `Config/experiments.csv` |
 | Original-protocol runs, structures, analysis and logs (not in git) | `<runs>/history/original_protocol_144/` |
-| Runs made with the setup so far, and their design record | `<runs>/HP_NaCl_TIP3P_144_thirds`, `<runs>/FBP_NaCl_TIP3P_144_thirds`, `<runs>/structures/design_48x48x144_NaCl_35m_thirds.json` |
+| Runs made with the setup so far, and their design record | `<runs>/HP_NaCl_TIP3P_144_v1`, `<runs>/FBP_NaCl_TIP3P_144_v1`, `<runs>/structures/design_48x48x144_NaCl_35m_thirds.json` |
 | Comparison results files (not in git); the numbers and the figure are in section 4 | `<runs>/history/protocol_comparison/` |
 
 Software for these runs: polymerist 1.1.0, OpenMM 8.2, simulation code fingerprint `55d94d327e7cd70f`

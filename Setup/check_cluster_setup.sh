@@ -26,7 +26,7 @@ here "$H/HP_NaCl_TIP3P_180/run_records"; here "$H/TEST_HP_180/run_records"; here
 here "$H/structures/nacl_35m_lcr?.pdb"; here "$H/logs/*.log"
 count "$H/HP_NaCl_TIP3P_180/run_records" 1; count "$H/TEST_HP_180/run_records" 2
 echo "== 3. Things that must stay at the top level"
-here PURE_WATER_TIP3P/pure_water_summary.json; here HP_NaCl_TIP3P_144_thirds/run_records; here FBP_NaCl_TIP3P_144_thirds/run_records
+here PURE_WATER_TIP3P/pure_water_summary.json; here HP_NaCl_TIP3P_144_v1/run_records; here FBP_NaCl_TIP3P_144_v1/run_records
 here structures/salt_data_48x48x144_thirds.py; here structures/na.sdf; here structures/cl.sdf
 echo "== 4. The new 14.4 nm check boxes"
 sum "$R/structures/salt_data_48x48x144_35m.py" c5dba84fe624 "new salt data"
