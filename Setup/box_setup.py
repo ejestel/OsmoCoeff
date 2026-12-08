@@ -24,6 +24,13 @@ It keeps the ion count, k, ion-slab thickness and central water, puts the slab i
 the box with water at the atmospheric density, and sets the barostat for the new box (the mean restraint pressure
 is averaged over a different length). Files are tagged 'clone' (salt_data_48x48x180_clone_35m.py) and the
 replicates are labelled 'lc' unless --suffix says otherwise.
+Clones that differ only in k reuse the clone's structures (--reuse-structures writes just the salt data and design
+files, after checking the PDBs against the design). --k-factor F multiplies the HP k; --k-of <design json> takes k
+from another design (for example the default design of the same box length). Files are labelled with the k
+(clone_k1p59, like the dispatcher's folder tags); --label overrides:
+    python Setup/box_setup.py --box 4.8 4.8 18.0 --salt NaCl --molality 3.5 --replicates 6 --clone-of <clone design> \\
+        --k-factor 2 --reuse-structures --out <runs>/structures      # -> salt_data_48x48x180_clone_k1p59_35m.py
+The barostat is recomputed for the new k (same ions, other pressure profile); FBP is unaffected by k.
 
 Protocol
   * The central third of Lz (CENTRAL_FRACTION) holds the ions. N is set by FBP: N pairs in the central volume give
@@ -175,10 +182,13 @@ def design(model, box, molality):
                 realised_molality=molality * n_pairs / (a * water_center))
 
 
-def design_clone(model, box, molality, source):
+def design_clone(model, box, molality, source, k=None):
     """The same ions, k and central water as the design in `source` (its design JSON, read as a dict), in a box
     of another length. The ion slab keeps its thickness and sits in the middle; the longer (or shorter) box
-    changes only the outer water, filled at the atmospheric density. Only the box length may differ."""
+    changes only the outer water, filled at the atmospheric density. Only the box length may differ.
+    With k given, the HP spring constant is changed too (same ions, same structures): the ion profile, the mean
+    restraint pressure and so the barostat are then those of that k, so the central molality is no longer the
+    target. FBP is not affected by k."""
     d0 = source["design"]
     src_box = source["box_nm"]
     if source.get("protocol") != PROTOCOL:
@@ -195,8 +205,13 @@ def design_clone(model, box, molality, source):
         raise SystemExit(f"--clone-of: the ion slab ({width:.2f} nm) does not fit in a box of {lz} nm")
     fraction = width / lz
     water_outer = int(round(model.n_w * area * (lz - width)))     # atmospheric density
-    k = d0["k_HP"]
-    mean_hp = model.hp_profile(molality, k, half)[3]
+    k_source = d0["k_HP"]
+    k = k_source if k is None else float(k)
+    n_water = d0["n_water_center"] + water_outer
+    if abs(k - k_source) <= 1e-12 * k_source:
+        mean_hp = model.hp_profile(molality, k, half)[3]
+    else:                              # same ions with another k: solve the profile for it
+        mean_hp = predict(model, box, molality, d0["n_pairs"], n_water, "HP", k=k)["mean_pi_bar"]
     pi_target = d0["pi_target_bar"]
     return dict(n_pairs=d0["n_pairs"], n_water_center=d0["n_water_center"], n_water_outer=water_outer,
                 n_water=d0["n_water_center"] + water_outer, k_HP=float(k), delta_z_FBP=d0["delta_z_FBP"],
@@ -454,6 +469,33 @@ def build_structure(templates, path, box, d, ions, seed):
     path.write_text(cryst + "".join(l for l in lines if not l.startswith("CRYST1")))
 
 
+def k_label(k):
+    """k as in the dispatcher's folder tags: 0.5087 -> 'k0p509', 1.5926 -> 'k1p59'."""
+    return "k" + f"{float(k):.3g}".replace(".", "p")
+
+
+def check_structures(paths, d, box, salt):
+    """Existing structures must be the ones this design describes: box, ion pairs and waters."""
+    ions = [i.upper() for i in IONS[salt] if i.upper() in ("NA", "CL", "CS", "BR")]    # one atom per ion
+    for path in paths:
+        if not path.is_file():
+            raise SystemExit(f"--reuse-structures: {path} not found")
+        lines = path.read_text().splitlines()
+        cryst = [float(lines[0][6:15]), float(lines[0][15:24]), float(lines[0][24:33])] if lines[0].startswith("CRYST1") else None
+        if cryst is None or any(abs(c - 10 * b) > 0.01 for c, b in zip(cryst, box)):
+            raise SystemExit(f"--reuse-structures: {path.name} has box {cryst} A, not {[10 * b for b in box]}")
+        count = {}
+        for line in lines:
+            if line.startswith(("ATOM", "HETATM")):
+                name = line[17:20].strip()
+                count[name] = count.get(name, 0) + 1
+        waters = count.get("HOH", 0) // 3
+        if waters != d["n_water"] or any(count.get(n, 0) != d["n_pairs"] for n in ions):
+            raise SystemExit(f"--reuse-structures: {path.name} has {waters} waters and "
+                             f"{ {n: count.get(n, 0) for n in ions} } ions; the design needs {d['n_water']} waters and "
+                             f"{d['n_pairs']} pairs")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--box", nargs=3, type=float, required=True, metavar=("LX", "LY", "LZ"))
@@ -461,6 +503,17 @@ def main(argv=None):
     parser.add_argument("--molality", type=float, required=True)
     parser.add_argument("--replicates", type=int, default=6)
     parser.add_argument("--suffix", default="", help="label for a second set of replicates (new seeds)")
+    parser.add_argument("--k-of", type=Path, metavar="DESIGN_JSON",
+                        help="with --clone-of: use the HP k of this other design (for example the default design of "
+                             "the same box length) instead of the clone's own")
+    parser.add_argument("--k-factor", type=float, default=1.0,
+                        help="with --clone-of: multiply the HP k (the clone's own, or --k-of's) by this factor")
+    parser.add_argument("--label", default=None,
+                        help="with --clone-of: name in the file tag (salt_data_<box>_<label>_<mi>m.py). Default: 'clone', "
+                             "or 'clone_k<k>' (for example clone_k0p509) when the HP k differs from the clone's own")
+    parser.add_argument("--reuse-structures", action="store_true",
+                        help="with --clone-of: do not pack; use the existing <salt>_<mi>m_<suffix>r<i>.pdb "
+                             "(checked against the design), so only the salt data and design files are written")
     parser.add_argument("--clone-of", type=Path, metavar="DESIGN_JSON",
                         help="reuse the ions, k and central water of this design (design_*.json of the same salt, "
                              "molality and box width) in a box of another length; the outer water follows the new "
@@ -486,20 +539,30 @@ def main(argv=None):
     clone_source = None
     if args.clone_of:
         clone_source = json.loads(args.clone_of.read_text())
-        d = design_clone(model, args.box, args.molality, clone_source)
+        k = clone_source["design"]["k_HP"]
+        if args.k_of:
+            k = json.loads(args.k_of.read_text())["design"]["k_HP"]
+        d = design_clone(model, args.box, args.molality, clone_source, k=k * args.k_factor)
         args.suffix = args.suffix or "lc"
+        if args.label is None:
+            same_k = abs(d["k_HP"] - clone_source["design"]["k_HP"]) <= 1e-12 * d["k_HP"]
+            args.label = "clone" if same_k else f"clone_{k_label(d['k_HP'])}"
     else:
+        if args.k_of or args.k_factor != 1.0 or args.reuse_structures or args.label is not None:
+            raise SystemExit("--k-of, --k-factor, --label and --reuse-structures need --clone-of")
         d = design(model, args.box, args.molality)
 
     tag = f"{round(args.box[0] * 10)}x{round(args.box[1] * 10)}x{round(args.box[2] * 10)}"
     if clone_source:
-        tag += "_clone"
+        tag += f"_{args.label}"
     args.out.mkdir(parents=True, exist_ok=True)
     mi = molality_key(args.molality)
     salt_data = args.out / f"salt_data_{tag}_{mi}m.py"
     names = [args.out / f"{args.salt.lower()}_{mi}m_{args.suffix}r{r}.pdb" for r in range(args.replicates)]
     design_file = args.out / f"design_{tag}_{args.salt}_{mi}m.json"
-    existing = [p.name for p in [salt_data, design_file, *names] if p.exists()]
+    if args.reuse_structures:
+        check_structures(names, d, args.box, args.salt)
+    existing = [p.name for p in [salt_data, design_file, *([] if args.reuse_structures else names)] if p.exists()]
     if existing:
         raise SystemExit(f"refusing to overwrite: {existing}")
 
@@ -510,7 +573,7 @@ def main(argv=None):
         target = args.out / f"{ion}.sdf"
         if not target.exists():
             shutil.copy(args.templates / f"{ion}.sdf", target)
-    for r, path in enumerate(names):
+    for r, path in enumerate([] if args.reuse_structures else names):
         build_structure(args.templates.resolve(), path, args.box, d, ions, args.seed0 + r)
         print("wrote", path.name, flush=True)
 

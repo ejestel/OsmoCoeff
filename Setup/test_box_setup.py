@@ -216,3 +216,56 @@ def test_a_small_clone_is_built_with_the_ion_slab_in_the_middle(tmp_path):
     ions = [float(l[46:54]) for l in pdb if l.startswith(("ATOM", "HETATM")) and l[17:20].strip() in ("NA", "CL")]
     half_slab = first["delta_z_FBP"] * 10
     assert min(ions) >= 45.0 - half_slab - 1e-6 and max(ions) <= 45.0 + half_slab + 1e-6
+
+
+def test_a_clone_with_another_k_keeps_the_ions_and_gets_its_own_barostat():
+    model = nacl()
+    d0 = ts.design(model, BOX, 3.5)
+    source = dict(protocol=ts.PROTOCOL, molality=3.5, box_nm=list(BOX), design=d0)
+    box = (4.8, 4.8, 18.0)
+    base = ts.design_clone(model, box, 3.5, source)
+    stiff = ts.design_clone(model, box, 3.5, source, k=2 * d0["k_HP"])
+    soft = ts.design_clone(model, box, 3.5, source, k=0.5 * d0["k_HP"])
+    for d in (stiff, soft):
+        assert d["n_pairs"] == base["n_pairs"] and d["n_water"] == base["n_water"]
+        assert d["barostat_bar_FBP"] == pytest.approx(base["barostat_bar_FBP"])     # FBP does not depend on k
+    assert stiff["k_HP"] == pytest.approx(2 * d0["k_HP"]) and soft["k_HP"] == pytest.approx(0.5 * d0["k_HP"])
+    # the same ions held by a stiffer spring sit closer to the centre, where the pressure is higher
+    assert soft["barostat_bar_HP"] < base["barostat_bar_HP"] < stiff["barostat_bar_HP"]
+
+
+@pytest.mark.skipif(shutil.which("packmol") is None, reason="packmol not found")
+def test_clones_with_other_k_reuse_the_clone_structures(tmp_path):
+    ts.main(["--box", "2.4", "2.4", "7.2", "--salt", "NaCl", "--molality", "1.0", "--replicates", "1",
+             "--out", str(tmp_path / "base")])
+    design_file = tmp_path / "base" / "design_24x24x72_NaCl_1m.json"
+    out = tmp_path / "out"
+    common = ["--box", "2.4", "2.4", "9.0", "--salt", "NaCl", "--molality", "1.0", "--replicates", "1",
+              "--clone-of", str(design_file), "--out", str(out)]
+    ts.main(common)
+    pdb = out / "nacl_1m_lcr0.pdb"
+    before = pdb.read_bytes()
+    ts.main(common + ["--k-factor", "2", "--reuse-structures"])
+    assert pdb.read_bytes() == before                                   # untouched
+    k2 = ts.k_label(2 * __import__("json").loads((out / "design_24x24x90_clone_NaCl_1m.json").read_text())["design"]["k_HP"])
+    record = __import__("json").loads((out / f"design_24x24x90_clone_{k2}_NaCl_1m.json").read_text())
+    base = __import__("json").loads((out / "design_24x24x90_clone_NaCl_1m.json").read_text())
+    assert record["design"]["k_HP"] == pytest.approx(2 * base["design"]["k_HP"])
+    assert record["design"]["n_pairs"] == base["design"]["n_pairs"]
+    assert (out / f"salt_data_24x24x90_clone_{k2}_1m.py").exists()
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        ts.main(common + ["--k-factor", "2", "--reuse-structures"])
+    with pytest.raises(SystemExit, match="has box"):                      # structures of another box length
+        ts.main(["--box", "2.4", "2.4", "10.0", "--salt", "NaCl", "--molality", "1.0", "--replicates", "1",
+                 "--clone-of", str(design_file), "--label", "wrong", "--reuse-structures", "--out", str(out)])
+    with pytest.raises(SystemExit, match="need --clone-of"):
+        ts.main(["--box", "2.4", "2.4", "7.2", "--salt", "NaCl", "--molality", "1.0", "--k-factor", "2",
+                 "--out", str(tmp_path / "x")])
+
+
+def test_k_labels_follow_the_dispatcher_tags():
+    assert ts.k_label(0.5087) == "k0p509" and ts.k_label(1.5926) == "k1p59" and ts.k_label(0.3982) == "k0p398"
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Analysis" / "FBP_analysis"))
+    import FBP_analysis_replicates as fbp
+    for k in (0.5087, 1.5926, 0.3982, 0.6606):
+        assert ts.k_label(k) == fbp.k_tag(k)
