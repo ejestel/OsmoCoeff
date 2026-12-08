@@ -16,6 +16,15 @@ The ion .sdf files the dispatcher needs are copied next to them. A series of mol
 calling it once per molality. --suffix labels a second set of replicates of the same system (different seeds);
 it does not change the setup. Salts of two univalent ions only (NaCl, CsBr, NH4NO3 so far).
 
+A box-length clone (same ions, k and central water, other Lz) is built with --clone-of <design json of the
+shorter box>:
+    python Setup/box_setup.py --box 4.8 4.8 18.0 --salt NaCl --molality 3.5 --replicates 6 \\
+        --clone-of <runs>/structures/design_48x48x144_NaCl_35m.json --templates <folder> --out <runs>/structures
+It keeps the ion count, k, ion-slab thickness and central water, puts the slab in the middle, fills the rest of
+the box with water at the atmospheric density, and sets the barostat for the new box (the mean restraint pressure
+is averaged over a different length). Files are tagged 'clone' (salt_data_48x48x180_clone_35m.py) and the
+replicates are labelled 'lc' unless --suffix says otherwise.
+
 Protocol
   * The central third of Lz (CENTRAL_FRACTION) holds the ions. N is set by FBP: N pairs in the central volume give
     the target molality there. HP uses the SAME N, and its k is solved so the CENTRE reaches the target
@@ -164,6 +173,36 @@ def design(model, box, molality):
                 mean_pi_HP_bar=float(mean_hp), mean_pi_FBP_bar=float(fraction * pi_target),
                 barostat_bar_HP=float(P_BARO + mean_hp), barostat_bar_FBP=float(P_BARO + fraction * pi_target),
                 realised_molality=molality * n_pairs / (a * water_center))
+
+
+def design_clone(model, box, molality, source):
+    """The same ions, k and central water as the design in `source` (its design JSON, read as a dict), in a box
+    of another length. The ion slab keeps its thickness and sits in the middle; the longer (or shorter) box
+    changes only the outer water, filled at the atmospheric density. Only the box length may differ."""
+    d0 = source["design"]
+    src_box = source["box_nm"]
+    if source.get("protocol") != PROTOCOL:
+        raise SystemExit(f"--clone-of: the design was made by {source.get('protocol')!r}, this is {PROTOCOL!r}")
+    if abs(source["molality"] - molality) > 1e-9:
+        raise SystemExit(f"--clone-of: the design is for {source['molality']} mol/kg, not {molality}")
+    if abs(src_box[0] - box[0]) > 1e-9 or abs(src_box[1] - box[1]) > 1e-9:
+        raise SystemExit(f"--clone-of: only the box length may change (design {src_box[0]} x {src_box[1]} nm, "
+                         f"asked {box[0]} x {box[1]} nm)")
+    lx, ly, lz = box
+    area, half = lx * ly, lz / 2
+    width = 2 * d0["delta_z_FBP"]                         # thickness of the ion slab, nm
+    if width >= lz:
+        raise SystemExit(f"--clone-of: the ion slab ({width:.2f} nm) does not fit in a box of {lz} nm")
+    fraction = width / lz
+    water_outer = int(round(model.n_w * area * (lz - width)))     # atmospheric density
+    k = d0["k_HP"]
+    mean_hp = model.hp_profile(molality, k, half)[3]
+    pi_target = d0["pi_target_bar"]
+    return dict(n_pairs=d0["n_pairs"], n_water_center=d0["n_water_center"], n_water_outer=water_outer,
+                n_water=d0["n_water_center"] + water_outer, k_HP=float(k), delta_z_FBP=d0["delta_z_FBP"],
+                pi_target_bar=pi_target, mean_pi_HP_bar=float(mean_hp), mean_pi_FBP_bar=float(fraction * pi_target),
+                barostat_bar_HP=float(P_BARO + mean_hp), barostat_bar_FBP=float(P_BARO + fraction * pi_target),
+                realised_molality=d0["realised_molality"], central_fraction=fraction)
 
 
 def predict(model, box, molality_guess, n_pairs, n_water, restraint, k=None, delta_z=None):
@@ -378,7 +417,7 @@ salt_infos = {rows!r}
 
 
 def packmol_input(templates, output, box, d, ions, seed, margin=0.5, tolerance=2.0):
-    fraction = CENTRAL_FRACTION
+    fraction = d.get("central_fraction", CENTRAL_FRACTION)
     lx, ly, lz = (10 * x for x in box)                           # Angstrom
     low, high = lz / 2 * (1 - fraction), lz / 2 * (1 + fraction)
     below = d["n_water_outer"] // 2
@@ -422,6 +461,10 @@ def main(argv=None):
     parser.add_argument("--molality", type=float, required=True)
     parser.add_argument("--replicates", type=int, default=6)
     parser.add_argument("--suffix", default="", help="label for a second set of replicates (new seeds)")
+    parser.add_argument("--clone-of", type=Path, metavar="DESIGN_JSON",
+                        help="reuse the ions, k and central water of this design (design_*.json of the same salt, "
+                             "molality and box width) in a box of another length; the outer water follows the new "
+                             "length. Files are tagged 'clone' and the replicate label defaults to 'lc'")
     parser.add_argument("--seed0", type=int, default=1000)
     parser.add_argument("--temperature", type=float, default=298.15)
     parser.add_argument("--water-properties", type=Path, help="needed away from 298.15 K")
@@ -440,9 +483,17 @@ def main(argv=None):
                          f"it cannot build {args.salt} yet, with or without experimental data. Other salts need the "
                          f"ion counts, the packing and the simulation code extended, and ion parameters in the force field.")
     model = Model(water, inputs["v_salt"], inputs["phi"], temperature=args.temperature, m_max=inputs["m_max"])
-    d = design(model, args.box, args.molality)
+    clone_source = None
+    if args.clone_of:
+        clone_source = json.loads(args.clone_of.read_text())
+        d = design_clone(model, args.box, args.molality, clone_source)
+        args.suffix = args.suffix or "lc"
+    else:
+        d = design(model, args.box, args.molality)
 
     tag = f"{round(args.box[0] * 10)}x{round(args.box[1] * 10)}x{round(args.box[2] * 10)}"
+    if clone_source:
+        tag += "_clone"
     args.out.mkdir(parents=True, exist_ok=True)
     mi = molality_key(args.molality)
     salt_data = args.out / f"salt_data_{tag}_{mi}m.py"
@@ -469,7 +520,8 @@ def main(argv=None):
         for kind in ("HP", "FBP")}
     record = dict(protocol=PROTOCOL, written=datetime.now().isoformat(timespec="seconds"),
                   box_nm=args.box, salt=args.salt, molality=args.molality,
-                  central_fraction=CENTRAL_FRACTION, pressure=dict(water_regions_bar=P_BARO, barostat_bar_HP=d["barostat_bar_HP"], barostat_bar_FBP=d["barostat_bar_FBP"],
+                  central_fraction=d.get("central_fraction", CENTRAL_FRACTION),
+                  clone_of=str(args.clone_of) if clone_source else None, pressure=dict(water_regions_bar=P_BARO, barostat_bar_HP=d["barostat_bar_HP"], barostat_bar_FBP=d["barostat_bar_FBP"],
                                 note="barostat = 1.01325 bar + mean restraint pressure, so the water regions sit at atmospheric pressure"),
                   water=water, temperature_K=args.temperature, v_salt_cm3_mol=inputs["v_salt"],
                   sources=inputs["sources"], warnings=inputs["warnings"], experimental_backup=inputs["backup"],

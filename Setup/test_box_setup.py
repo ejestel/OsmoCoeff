@@ -164,3 +164,55 @@ def test_the_ions_always_occupy_the_central_third_and_it_is_not_an_option():
     assert ts.design(nacl(), BOX, 3.5)["delta_z_FBP"] == pytest.approx(BOX[2] / 6)
     source = Path(ts.__file__).read_text()
     assert "--central-fraction" not in source and 'default="th"' not in source
+
+
+def test_a_clone_keeps_ions_k_and_central_water_and_refills_the_outer_water():
+    model = nacl()
+    d0 = ts.design(model, BOX, 3.5)
+    source = dict(protocol=ts.PROTOCOL, molality=3.5, box_nm=list(BOX), design=d0)
+    long_box = (4.8, 4.8, 18.0)
+    d = ts.design_clone(model, long_box, 3.5, source)
+    for key in ("n_pairs", "k_HP", "n_water_center", "delta_z_FBP", "pi_target_bar"):
+        assert d[key] == d0[key]
+    assert d["central_fraction"] == pytest.approx(4.8 / 18.0)
+    assert d["n_water_outer"] == round(model.n_w * 4.8 * 4.8 * (18.0 - 4.8))
+    assert d["n_water"] == d["n_water_center"] + d["n_water_outer"] > d0["n_water"]
+    # the same restraint pressure profile is averaged over a longer box, so the barostat is lower
+    assert d["barostat_bar_HP"] < d0["barostat_bar_HP"] and d["barostat_bar_FBP"] < d0["barostat_bar_FBP"]
+    assert d["mean_pi_FBP_bar"] == pytest.approx(d0["mean_pi_FBP_bar"] * 14.4 / 18.0, rel=1e-9)
+    # the clone of a design into its own box length is that design
+    same = ts.design_clone(model, BOX, 3.5, source)
+    assert same["n_water"] == d0["n_water"] and same["barostat_bar_HP"] == pytest.approx(d0["barostat_bar_HP"])
+
+
+def test_a_clone_refuses_a_different_molality_width_or_setup():
+    model = nacl()
+    d0 = ts.design(model, BOX, 3.5)
+    source = dict(protocol=ts.PROTOCOL, molality=3.5, box_nm=list(BOX), design=d0)
+    with pytest.raises(SystemExit, match="mol/kg"):
+        ts.design_clone(model, (4.8, 4.8, 18.0), 3.0, source)
+    with pytest.raises(SystemExit, match="only the box length"):
+        ts.design_clone(model, (6.8, 6.8, 18.0), 3.5, source)
+    with pytest.raises(SystemExit, match="made by"):
+        ts.design_clone(model, (4.8, 4.8, 18.0), 3.5, dict(source, protocol="old"))
+
+
+@pytest.mark.skipif(shutil.which("packmol") is None, reason="packmol not found")
+def test_a_small_clone_is_built_with_the_ion_slab_in_the_middle(tmp_path):
+    base = tmp_path / "base"
+    ts.main(["--box", "2.4", "2.4", "7.2", "--salt", "NaCl", "--molality", "1.0", "--replicates", "1",
+             "--out", str(base)])
+    design_file = base / "design_24x24x72_NaCl_1m.json"
+    out = tmp_path / "clone"
+    ts.main(["--box", "2.4", "2.4", "9.0", "--salt", "NaCl", "--molality", "1.0", "--replicates", "1",
+             "--clone-of", str(design_file), "--out", str(out)])
+    record = __import__("json").loads((out / "design_24x24x90_clone_NaCl_1m.json").read_text())
+    first = __import__("json").loads(design_file.read_text())["design"]
+    assert record["design"]["n_pairs"] == first["n_pairs"] and record["design"]["k_HP"] == first["k_HP"]
+    assert record["clone_of"] == str(design_file)
+    assert (out / "salt_data_24x24x90_clone_1m.py").exists()
+    pdb = (out / "nacl_1m_lcr0.pdb").read_text().splitlines()
+    assert pdb[0].startswith("CRYST1") and "90.000" in pdb[0]
+    ions = [float(l[46:54]) for l in pdb if l.startswith(("ATOM", "HETATM")) and l[17:20].strip() in ("NA", "CL")]
+    half_slab = first["delta_z_FBP"] * 10
+    assert min(ions) >= 45.0 - half_slab - 1e-6 and max(ions) <= 45.0 + half_slab + 1e-6
