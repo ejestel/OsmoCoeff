@@ -875,11 +875,17 @@ def prepare_context(cfg: FBPConfig) -> FBPContext:
 
 
 def run_barostat_pressure(results_dir):
-    """The barostat pressure (bar) the runs used, from the first replicate record next to the exported results
-    (<run folder>/result_files/<ktag>_<mi>m); None if the records are not there."""
+    """The barostat pressure (bar) the runs used, from the first replicate record of THIS molality and k
+    (<run folder>/result_files/<ktag>_<mi>m has its records in <run folder>/run_records/<mi>m_<ktag>_r<i>); a folder
+    can hold several molalities, each with its own barostat. None if the records are not there."""
+    results_dir = Path(results_dir)
+    records = results_dir.parent.parent / "run_records"
+    ktag, _, mi = results_dir.name.partition("_")
     try:
-        record = sorted((Path(results_dir).parent.parent / "run_records").glob("*/record.json"))[0]
-        return float(json.loads(record.read_text())["settings"]["pressure_bar"])
+        found = sorted(records.glob(f"{mi[:-1]}m_{ktag}_r*/record.json")) if mi.endswith("m") else []
+        if not found:                       # unusual folder names: fall back to any record
+            found = sorted(records.glob("*/record.json"))
+        return float(json.loads(found[0].read_text())["settings"]["pressure_bar"])
     except (IndexError, OSError, KeyError, ValueError):
         return None
 

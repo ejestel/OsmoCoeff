@@ -131,3 +131,12 @@ def test_the_run_pressure_is_read_from_the_replicate_records(tmp_path):
     (folder / "run_records" / "35m_k4184_r0" / "record.json").write_text(json.dumps({"settings": {"pressure_bar": 62.56}}))
     assert fbp.run_barostat_pressure(folder / "result_files" / "k4184_35m") == pytest.approx(62.56)
     assert fbp.run_barostat_pressure(tmp_path / "nothing" / "result_files" / "k4184_35m") is None
+
+
+def test_the_run_pressure_is_that_of_the_molality_when_a_folder_holds_several(tmp_path):
+    folder = tmp_path / "run"
+    for name, bar in (("01m_k4184_r0", 2.53), ("1m_k4184_r0", 16.25), ("1m_k4184_r1", 16.25), ("35m_k4184_r0", 62.56)):
+        (folder / "run_records" / name).mkdir(parents=True)
+        (folder / "run_records" / name / "record.json").write_text(json.dumps({"settings": {"pressure_bar": bar}}))
+    for key, bar in (("01", 2.53), ("1", 16.25), ("35", 62.56)):
+        assert fbp.run_barostat_pressure(folder / "result_files" / f"k4184_{key}m") == pytest.approx(bar)
