@@ -47,6 +47,11 @@ import numpy as np  # noqa: E402
 import FBP_analysis_replicates as fbp  # noqa: E402
 import run_fbp  # noqa: E402
 
+sys.path.insert(0, str(HERE.parent))
+import plot_style  # noqa: E402
+
+plot_style.apply()                      # Arial (Liberation Sans fallback), large slide-size text
+
 DZ_NM = 0.05
 X_LIM_NM = 3.6            # profiles are drawn for |z| < this; beyond the walls the ions' concentration is zero
 FONT = 16

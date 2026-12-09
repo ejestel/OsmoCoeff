@@ -1141,7 +1141,7 @@ def _annotate_sem(x, y, err, nd):
     for xi, yi, ei in zip(x, y, err):
         if np.isfinite(ei):
             plt.annotate(f"\u00b1{ei:.{nd}f}", (xi, yi), textcoords="offset points", xytext=(-6, 12), ha="right",
-                         fontsize=11, color='darkmagenta')
+                         fontsize=14, color='darkmagenta')
 
 
 def _plot_experimental(segments, ctx, pressure=False):
@@ -1174,7 +1174,7 @@ def _plot_ocs_ops(cfg: FBPConfig, ctx: FBPContext, mols, segments, ocs_path, ops
 
     def box(molal):
         plt.gca().text(0.98, 0.02, _plot_note(segments, fbp_results, molal, ctx.SD.BOX, ctx.run_pressure), transform=plt.gca().transAxes,
-                       fontsize=10, ha="right", va="bottom",
+                       fontsize=12.5, ha="right", va="bottom",
                        bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
 
     plt.rcParams.update({'font.size': 16})
