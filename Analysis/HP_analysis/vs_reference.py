@@ -22,6 +22,8 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1]))
 import plot_style  # noqa: E402
+import matplotlib  # noqa: E402
+import matplotlib.figure  # noqa: E402
 
 LEGEND_INSIDE = "--legend-inside" in sys.argv
 if LEGEND_INSIDE:
@@ -77,6 +79,29 @@ def _finish_outside(ax, xlabel, ylabel, title=None, legend=True):
     elif legend:
         _original_finish(ax, xlabel, ylabel, title, legend=True)
 
+
+
+
+def _fix_small_texts(fig):
+    """The old script adds its notes after _finish, at 6-8 pt. Right before a figure is written: drop the reservoir-density stamp
+    (the values are in the k setup table) and enlarge the other notes to a readable size."""
+    for ax in fig.axes:
+        for t in list(ax.texts):
+            if t.get_text().startswith("reservoir"):
+                t.remove()
+            elif t.get_fontsize() < 11.5:
+                t.set_fontsize(11.5)
+
+
+_orig_savefig = matplotlib.figure.Figure.savefig
+
+
+def _savefig(self, *args, **kwargs):
+    _fix_small_texts(self)
+    return _orig_savefig(self, *args, **kwargs)
+
+
+matplotlib.figure.Figure.savefig = _savefig
 
 ctr._finish = _finish_outside
 ctr.RUN_COLORS = ["#1b5e9b", "#c4391d", "#2a9d5c", "#8a5ac2", "#b8860b"]      # the run colours of compare_hp_runs.py

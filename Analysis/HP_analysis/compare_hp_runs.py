@@ -16,6 +16,8 @@ writes <runs>/analysis/HP/comparison_<name>/ :
   merged_oc.png, merged_op.png   every run on one axis (colour = run; dashed = weighted, solid = maximum likelihood; SEM bands)
   concentration_log.png    Na, Cl and NaCl concentration profiles of every run on a log axis, shading = SEM
   profiles.png             the replicate-mean salt concentration along z for every run
+  profiles_log.png         profiles.png on a log concentration axis
+  profiles_stacked.png     the same profiles, one row per run on a shared z axis
   summary_<target>m.csv    k, ion pairs' barostat pressure, highest molality reached, and the target-molality values
 Nothing is recomputed: this only reads the analysis outputs.
 """
@@ -282,9 +284,10 @@ def main(argv=None):
     for (folder, _, inputs, prof), color, d in zip(runs, colors, designs):
         if prof is None:
             continue
+        sem_z = np.asarray(prof["sem_salt"], float)
+        lo = np.where(prof["mean_salt"] - sem_z > 0, prof["mean_salt"] - sem_z, 1e-6)      # stays drawable on the log axis
+        ax.fill_between(prof["z_salt"], lo, prof["mean_salt"] + sem_z, color=color, alpha=0.3, lw=0)
         if a.legend_by == "box":
-            sem_z = np.asarray(prof["sem_salt"], float)
-            ax.fill_between(prof["z_salt"], prof["mean_salt"] - sem_z, prof["mean_salt"] + sem_z, color=color, alpha=0.3, lw=0)
             lab = f"{d['box']} (mean SEM {np.nanmean(sem_z):.3f} mol/kg, n={inputs['N_replicates']})"
         else:
             lab = f"{d['box']}, k = {inputs['k_override']:.3f}, {d['pairs']} pairs"
@@ -296,6 +299,30 @@ def main(argv=None):
     ax.grid(alpha=0.25)
     fig.tight_layout()
     fig.savefig(out / "profiles.png", dpi=170)
+    ax.set_yscale("log")
+    ax.set_ylim(3e-5, 8)
+    ax.legend(frameon=True, framealpha=0.92, loc="lower left")
+    fig.savefig(out / "profiles_log.png", dpi=170, bbox_inches="tight")
+    plt.close(fig)
+
+    # ---- the same mean profiles stacked, one row per run, shared axes
+    stacked = [(r, c, d) for r, c, d in zip(runs, colors, designs) if r[3] is not None]
+    fig, axes = plt.subplots(len(stacked), 1, figsize=(12, 2.5 * len(stacked) + 1.4), sharex=True, sharey=True, squeeze=False)
+    for ax, ((folder, _, inputs, prof), color, d) in zip(axes[:, 0], stacked):
+        z, mean, sem_z = (np.asarray(prof[f"{part}_salt"], float) for part in ("z", "mean", "sem"))
+        ax.fill_between(z, mean - sem_z, mean + sem_z, color=color, alpha=0.3, lw=0)
+        who = d["box"] if a.legend_by == "box" else f"k = {inputs['k_override']:.3f}, {d['pairs']} ion pairs"
+        ax.plot(z, mean, color=color, lw=2.8, label=f"{who} (mean SEM {np.nanmean(sem_z):.3f} mol/kg, n={inputs['N_replicates']})")
+        ax.axhline(a.target, color="0.3", ls="--", lw=1.2)
+        ax.legend(frameon=False, fontsize=15, loc="upper right")
+        ax.grid(alpha=0.25)
+    axes[0, 0].set_ylim(0, 1.18 * max(np.nanmax(r[3]["mean_salt"]) for r, _, _ in stacked))
+    axes[-1, 0].set_xlabel("z (nm)")
+    fig.supylabel("salt concentration (mol/kg)", fontsize=18)
+    fig.suptitle(f"{a.salt}, HP ({a.target:g} mol/kg target): {a.what}\nreplicate-mean salt concentration, shading = SEM, "
+                 f"dashed = {a.target:g} mol/kg", fontsize=17)
+    fig.tight_layout()
+    fig.savefig(out / "profiles_stacked.png", dpi=170)
     plt.close(fig)
 
     # ---- concentration profiles of Na, Cl and NaCl on a log axis (like the old box_comparison_*_concentration_log.png)
@@ -322,7 +349,10 @@ def main(argv=None):
     ax.set_ylabel("Concentration (mol/kg)")
     ax.set_title(f"{a.salt}, HP ({a.target:g} mol/kg target): {a.what}\nconcentration profiles of Na, Cl and NaCl, log scale, shading = SEM", fontsize=16)
     ax.grid(alpha=0.3, which="both")
-    ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.93), fontsize=12.5, frameon=True, framealpha=0.92)
+    if a.legend_by == "box":
+        ax.legend(loc="lower left", bbox_to_anchor=(0.01, 0.02), fontsize=12.5, frameon=True, framealpha=0.92)
+    else:
+        ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.93), fontsize=12.5, frameon=True, framealpha=0.92)
     fig.tight_layout()
     fig.savefig(out / "concentration_log.png", dpi=170, bbox_inches="tight")
     plt.close(fig)

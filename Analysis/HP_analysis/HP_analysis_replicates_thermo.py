@@ -976,7 +976,8 @@ def thermo_from_profiles(prof, outdir, salt, mi, molar_mass_salt, vant_hoff, T, 
                          rho_res=None, reservoir_target=None, make_plots=True, verbose=True, water=None):
     """
     prof     : dict from measured_profiles (z, rho, c_s, c_w, m)
-    methods  : {name: dict(params=[B, a1, a2], c_molar=<grid mol/L>, op_bar=<Pi on grid>, oc=<phi on grid>)}
+    methods  : {name: dict(params=[B, a1, ..., an], c_molar=<grid mol/L>, op_bar=<Pi on grid>, oc=<phi on grid>)}
+               the molal description gets the same number n of alpha terms as the fit
     A_fit    : the A (M^-1/2) the fits used; the molal set uses A~ = A sqrt(rho_w0), B~ = B sqrt(rho_w0)
     kappa    : compressibility for eq 23 (bar^-1; 0 = skip the P correction). None -> resolve_kappa(water):
                built in for TIP3P only; any other water model must pass its own value
@@ -1025,7 +1026,7 @@ def thermo_from_profiles(prof, outdir, salt, mi, molar_mass_salt, vant_hoff, T, 
            "methods": {}}
     res = {}
     for name, d in methods.items():
-        B, a1_m, a2_m = d["params"][0], d["params"][1], d["params"][2]
+        B, alphas = d["params"][0], list(d["params"][1:])      # any number of alpha terms
         cg, opg = _sorted_curve(d["c_molar"], d["op_bar"])
         _, ocg = _sorted_curve(d["c_molar"], d["oc"])
         # this method's Pi and phi on the LOCAL molality axis
@@ -1050,27 +1051,31 @@ def thermo_from_profiles(prof, outdir, salt, mi, molar_mass_salt, vant_hoff, T, 
         pref = 0.01 * nu * R * T * (Mw / Vw)                   # bar per (mol/kg)
         dh = dh_osmotic(m_grid, A_m, B_m)
         resid = Pi_m / pref - (m_grid + dh)
-        design = np.column_stack([0.5 * m_grid ** 2, (2.0 / 3.0) * m_grid ** 3])
-        (al1, al2), *_ = np.linalg.lstsq(design, resid, rcond=None)
-        bracket = m_grid + 0.5 * al1 * m_grid ** 2 + (2.0 / 3.0) * al2 * m_grid ** 3 + dh
+        powers = range(1, len(alphas) + 1)                      # term i: i/(i+1) a~_i m^(i+1)
+        design = np.column_stack([(i / (i + 1.0)) * m_grid ** (i + 1) for i in powers])
+        als, *_ = np.linalg.lstsq(design, resid, rcond=None)
+        bracket = m_grid + design @ als + dh
         op_molal = pref * bracket
         phi_molal = bracket / m_grid
-        lng = ln_gamma(m_grid, al1, al2, A_m, B_m)
+        lng = ln_gamma(m_grid, 0.0, 0.0, A_m, B_m) + sum(al * m_grid ** i for i, al in zip(powers, als))
         rtlnaw = -nu * R * T * 1e-3 * (Mw / 1000.0) * bracket        # kJ/mol  (= mu_w - mu_w^0)
         rtlnaw_fromPi = -Pi_m * Vw * 1e-4                             # bar*cm3/mol = 0.1 J/mol -> kJ/mol
         sc = np.sqrt(cg)
-        mu_s_ex = -A_fit * sc / (1 + B * sc) + a1_m * cg + a2_m * cg ** 2   # mu_s^ex/RT, molar description
+        mu_s_ex = -A_fit * sc / (1 + B * sc) + sum(a * cg ** i for i, a in zip(powers, alphas))   # mu_s^ex/RT, molar description
         rms = float(np.sqrt(np.mean((op_molal - Pi_m) ** 2)))
-        say(f"  [{name}] B={B:.4g} a1={a1_m:.4g} a2={a2_m:.4g} (molar) -> B~={B_m:.4g} a~1={al1:.4g} "
-            f"a~2={al2:.4g}; V_w(0)={Vw[0]:.3f} V_w({m_max:.2f})={Vw[-1]:.3f} cm3/mol; "
+        say(f"  [{name}] B={B:.4g} " + " ".join(f"a{i}={a:.4g}" for i, a in zip(powers, alphas))
+            + f" (molar) -> B~={B_m:.4g} " + " ".join(f"a~{i}={a:.4g}" for i, a in zip(powers, als))
+            + f"; V_w(0)={Vw[0]:.3f} V_w({m_max:.2f})={Vw[-1]:.3f} cm3/mol; "
             f"RMS(molal OP - molar OP)={rms:.3f} bar")
         res[name] = dict(c_molar=cg, op_molar=opg, mu_s_ex=mu_s_ex, Pi=Pi_m,
                          Pi_molar_phi=np.interp(m_grid, m_of_c, ocg_s), coeffs_P=coeffs_P, Vw=Vw,
                          Vw_raw=Vw_raw, op_molal=op_molal, phi_molal=phi_molal, lng=lng,
-                         rtlnaw=rtlnaw, rtlnaw_fromPi=rtlnaw_fromPi, al1=al1, al2=al2, A_m=A_m, B_m=B_m)
+                         rtlnaw=rtlnaw, rtlnaw_fromPi=rtlnaw_fromPi, A_m=A_m, B_m=B_m,
+                         **{f"al{i}": a for i, a in zip(powers, als)})
         out["methods"][name] = dict(
-            molar_params=dict(B=float(B), alpha1=float(a1_m), alpha2=float(a2_m)),
-            molal_params=dict(B_tilde=float(B_m), A_tilde=float(A_m), alpha1_tilde=float(al1), alpha2_tilde=float(al2)),
+            molar_params=dict(B=float(B), **{f"alpha{i}": float(a) for i, a in zip(powers, alphas)}),
+            molal_params=dict(B_tilde=float(B_m), A_tilde=float(A_m),
+                              **{f"alpha{i}_tilde": float(a) for i, a in zip(powers, als)}),
             coeffs_P=list(map(float, coeffs_P)), pmv_cubic_gamma3_to_gamma0=list(map(float, gam)),
             rms_molalOP_minus_molarOP_bar=rms)
 
@@ -2159,7 +2164,6 @@ def run_analysis(
         "maximum_likelihood": (full_opt, c_opt_sparse_all, rep_curves_ml),
     }
     molal = {}
-    molal_note = ""
     try:
         molal = molal_with_replicate_sem(
             _prof,
@@ -2173,9 +2177,6 @@ def run_analysis(
         import traceback
         print("[molal] FAILED - molal columns are left blank; molar results are unaffected:")
         traceback.print_exc()
-    if molal and n_expansion_terms > 2:
-        molal_note = "WARNING: molal values leave out alpha3+; do not rely on them"
-        print(f"[molal] {molal_note}")
 
     # ------------------------------------------------------------------
     # Osmotic results table
@@ -2287,8 +2288,7 @@ def run_analysis(
     fig, ax = plt.subplots(figsize=(9.0, 10.0))
     oc_summary(ax, lambda x: x)
     ax.set_xlim(0, molality + 0.5)
-    ax.set_title(f"HP using k={k_val:.2f} kJ/(mol·nm²) - {title_tail}"
-                 + (f"\n{molal_note}" if molal_note else ""), fontsize=BIGGER_SIZE if not molal_note else 13)
+    ax.set_title(f"HP using k={k_val:.2f} kJ/(mol·nm²) - {title_tail}", fontsize=BIGGER_SIZE)
     ax.set_xlabel("Concentration (mol/kg)", fontsize=MEDIUM_SIZE)
     ax.set_ylabel("Osmotic Coefficient", fontsize=MEDIUM_SIZE)
     ax.legend(fontsize=11); ax.grid()
@@ -2302,8 +2302,6 @@ def run_analysis(
     oc_summary(ax, np.log)
     ax.set_xlabel("Log(Concentration mol/kg)")
     ax.set_ylabel("Osmotic Coefficient")
-    if molal_note:
-        ax.set_title(molal_note, fontsize=11)
     ax.grid(); ax.legend(fontsize=9)
     fig.savefig(f"{outdir}/{ion1}{ion2}_oc_log.png", bbox_inches="tight")
     plt.close(fig)
@@ -2347,7 +2345,7 @@ def run_analysis(
     ax.legend(title=f"bands: ± SEM, n={n_rep_ml} replicates", fontsize=9)
     ax.set_xlabel("Concentration (mol/kg)")
     ax.set_ylabel(f"Osmotic coefficient ({'molal' if molal else 'molar'})")
-    ax.set_title(f"{n_expansion_terms + 1} fit parameters, k={k_val:.2f}" + (f"\n{molal_note}" if molal_note else ""))
+    ax.set_title(f"{n_expansion_terms + 1} fit parameters, k={k_val:.2f}")
     fig.savefig(f"{outdir}/comp_{want_tag}_{n_expansion_terms}_{eps:.2e}.pdf", bbox_inches="tight")
     plt.close(fig)
 

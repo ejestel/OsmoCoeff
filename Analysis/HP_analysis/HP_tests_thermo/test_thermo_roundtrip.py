@@ -88,6 +88,22 @@ def test_molal_alpha_round_trip(hp_mod):
     assert np.allclose(res["lng"], hp_mod.ln_gamma(m_grid, al1, al2, At, Bt), atol=2e-3)
 
 
+@pytest.mark.parametrize("alphas", [(0.12,), (0.12, 0.015), (0.12, 0.015, -0.004)])
+def test_molal_round_trip_for_any_number_of_alpha_terms(hp_mod, alphas):
+    """The molal description has as many alpha terms as the fit and recovers a known molal world."""
+    At, Bt = 1.7, 1.5
+    prof, meth, A_fit, m = _molal_world(hp_mod, At, Bt, 0.0, 0.0)
+    extra = sum(i / (i + 1) * a * m ** (i + 1) for i, a in enumerate(alphas, 1))
+    base = m + hp_mod.dh_osmotic(m, At, Bt)
+    meth.update(params=[meth["params"][0]] + [0.0] * len(alphas), op_bar=meth["op_bar"] * (base + extra) / base)
+    r = _run(hp_mod, prof, meth, kappa=0.0, A=A_fit)
+    res = r["res"]["ml"]
+    assert np.allclose(res["phi_molal"], (base + extra) / m, atol=1e-3)
+    assert [k for k in res if k.startswith("al")] == [f"al{i}" for i in range(1, len(alphas) + 1)]
+    lng = hp_mod.ln_gamma(m, 0.0, 0.0, At, Bt) + sum(a * m ** i for i, a in enumerate(alphas, 1))
+    assert np.allclose(res["lng"], lng, atol=3e-3)
+
+
 def test_water_chemical_potential_two_routes_agree(hp_mod):
     """mu_w - mu_w0 = RT ln a_w from the osmotic bracket must equal -Pi * V_w."""
     prof, meth, A_fit, _ = _molal_world(hp_mod, 1.7, 1.5, 0.12, 0.015)
