@@ -5,6 +5,7 @@ Fitted parameters (B, alpha1..alpha3; eq 12, molar) of the maximum-likelihood fi
     python Analysis/HP_analysis/plot_hp_k_parameters.py --runs <runs folder> --name k_scan_180 --box "18 nm box" <folders>
 
 Marker = fit to all replicates together, bar = SEM over the fits to each replicate, small dots = those replicate fits.
+B has no bar where a replicate ended above B_MAX: that replicate does not determine B, so an SEM has no meaning.
 Only reads <runs>/analysis/HP/<folder>/alpha<N>/ (thermo_params_*.json, cache/mlfit_replicates_*.npz).
 Writes ml_fit_parameters.png and ml_fit_parameters.csv to <runs>/analysis/HP/comparison_<name>/.
 """
@@ -67,20 +68,21 @@ def main(argv=None):
             for xi, f in zip(x, order.folder):
                 r = reps[f, n, name]
                 ax.plot(np.full(len(r), xi + 0.07), r, "o", ms=5, color=TERM_COLORS[n], alpha=0.35, mew=0)
-            ax.errorbar(x, s.value, yerr=s["sem"], fmt="o", ms=10, lw=2.6, color=TERM_COLORS[n], label=terms_label(n))
+            bars = s["sem"].where(s.replicate_max <= B_MAX) if name == "B" else s["sem"]
+            ax.errorbar(x, s.value, yerr=bars, fmt="o", ms=10, lw=2.6, color=TERM_COLORS[n], label=terms_label(n))
         if name == "B":
-            ax.set_ylim(0, B_MAX)                        # a bar that reaches the bottom of the axis includes zero
+            ax.set_ylim(0, 1.3 * B_MAX)                  # room for the legend; a bar that reaches the bottom of the axis includes zero
             high = t[(t.parameter == "B") & (t.value > B_MAX)]
             for j, h in enumerate(high.itertuples()):
                 x = list(order.folder).index(h.folder) + 0.24 * (h.alpha_terms - 2)
                 y = 0.80 * B_MAX - 0.12 * B_MAX * j
                 ax.annotate("", (x, y + 0.09 * B_MAX), (x, y), arrowprops=dict(arrowstyle="-|>", lw=2.6, color=TERM_COLORS[h.alpha_terms]))
-                ax.text(x + 0.06, y, f"{h.value:.0f} ± {h.sem:.0f}", fontsize=14, va="bottom")
+                ax.text(x + 0.06, y, f"{h.value:.0f}", fontsize=14, va="bottom")
             hidden = sum(int((v > B_MAX).sum()) for (f, n, q), v in reps.items()
                          if q == "B" and not ((high.folder == f) & (high.alpha_terms == n)).any())
             print(f"B panel: {len(high)} fits above {B_MAX} written as text; {hidden} single-replicate dots of other fits above the axis")
             if hidden:
-                ax.text(0.99, 0.87, f"{hidden} single replicates above {B_MAX} not shown", transform=ax.transAxes, ha="right", fontsize=13)
+                ax.text(0.99, 0.80, f"no bar: at least one replicate above {B_MAX} (not shown)", transform=ax.transAxes, ha="right", fontsize=13)
             ax.legend(loc="upper right", fontsize=14, ncol=3, columnspacing=1.2, handletextpad=0.4)
         else:
             ax.axhline(0, color="k", lw=1.2)

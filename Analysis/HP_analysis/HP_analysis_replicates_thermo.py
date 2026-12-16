@@ -251,6 +251,38 @@ def _blank_nan(x):
 # Bump when the fitting or bootstrap code changes in a way that changes numbers:
 # cached bootstraps with another version are ignored and recomputed.
 BOOTSTRAP_CODE_VERSION = "thermo-bootstrap-v1"
+# The same for the maximum-likelihood fits alone (bump it when the likelihood or minimize_restarted changes).
+ML_FIT_VERSION = "ml-float64-v2"
+# Limits of B (M^-1/2) in the maximum-likelihood fits. B < 0 puts a pole of sqrt(c)/(1 + B sqrt(c)) inside the profile.
+# Beyond the limits phi hardly changes (low: B -> 0; high: no Debye-Hueckel term), so a replicate that does not
+# determine B ends at a limit instead of running away.
+ML_B_LIMITS = (0.01, 1000.0)
+
+
+def minimize_restarted(fun, starts, steps, gain=0.01, max_restarts=10):
+    """Nelder-Mead from every start; the best end point is then searched again with a fresh simplex until that
+    lowers fun by less than `gain` (ln L units). `steps` is the size of the first simplex per parameter.
+
+    Returns (x, fun, restarts, converged).
+    """
+    steps = np.asarray(steps, dtype=float)
+
+    def search(x0, sign):
+        simplex = np.vstack([x0, x0 + sign * np.diag(steps)])
+        r = minimize(fun, x0, method="Nelder-Mead",
+                     options=dict(initial_simplex=simplex, xatol=1e-4, fatol=1e-3, maxiter=2000, maxfev=2000))
+        return r.x, float(r.fun)
+
+    x, f = min((search(np.asarray(s, dtype=float), 1) for s in starts), key=lambda r: r[1])
+    for n in range(1, max_restarts + 1):
+        new_x, new_f = search(x, (-1) ** n)
+        improved = f - new_f
+        if new_f < f:
+            x, f = new_x, new_f
+        if improved < gain:
+            return x, f, n, True
+    return x, f, max_restarts, False
+
 
 _FORK_TASK = None   # set just before forking a worker pool so children inherit the closure
 
@@ -1790,6 +1822,9 @@ def run_analysis(
         return (cmax_ideal * cznorm_ratio) * cznew
 
     def converge_c(params_, z_, cz_start, niter=1000, lim=0.0001):
+        # The positions are stored in single precision; used as they are, rounding makes ln L jump by about 0.5
+        # between neighbouring parameters and the minimizer stops on the bumps.
+        z_ = np.asarray(z_, dtype=float)
         if isinstance(cz_start, str) and cz_start == "ideal":
             cz_start = cmax_ideal * cz_ideal(z_)
         c_old = cz_start
@@ -1810,6 +1845,27 @@ def run_analysis(
         terms = np.log(cz_ / cmax_ideal)
         csum = np.sum(terms) if counts is None else np.dot(counts, terms)
         return -1 * csum
+
+    def fit_ml(z_, counts, cz_start, start, several_starts=True):
+        """Maximum-likelihood [B, alpha1, ...]: restarted Nelder-Mead in (ln B, alphas), from `start` and, with
+        several_starts, also from B = 0.5, 1.5, 5, 20 with alpha1 = 0.1 and the other alphas 0."""
+        lo, hi = np.log(ML_B_LIMITS)
+
+        def natural(q):
+            return np.concatenate([[np.exp(np.clip(q[0], lo, hi))], q[1:]])
+
+        def objective(q):                                 # flat beyond the limits of B
+            with np.errstate(all="ignore"):
+                value = neglliter(natural(q), z_, cz_start, counts)
+            return value if np.isfinite(value) else 1e300
+
+        start = np.asarray(start, dtype=float)
+        starts = [np.concatenate([[np.log(np.clip(start[0], *ML_B_LIMITS))], start[1:]])]
+        if several_starts:
+            starts += [np.array([np.log(b), 0.1] + [0.0] * (n_expansion_terms - 1)) for b in (0.5, 1.5, 5.0, 20.0)]
+        steps = np.array([0.4] + [0.05 / 2.5 ** i for i in range(n_expansion_terms)])
+        x, value, restarts, converged = minimize_restarted(objective, starts, steps)
+        return natural(x), value, restarts, converged
 
     # ------------------------------------------------------------------
     # Replicate-level uncertainty: refit every replicate on its own, then take the
@@ -1841,9 +1897,11 @@ def run_analysis(
             zs_i, cnt_i = np.unique(zv, return_counts=True)
             try:
                 c_start = converge_c(p0, zs_i, cz_start="ideal", lim=0.001)
-                res_i = minimize(neglliter, p0, args=(zs_i, c_start, cnt_i), method="Nelder-Mead")
-                c_i = converge_c(res_i.x, zs_i, cz_start=c_start)
-                out.append((*_rep_curve(c_i, res_i.x), i_rep))
+                x_i, value, restarts, converged = fit_ml(zs_i, cnt_i, c_start, p0)
+                print(f"[ML fit] replicate {i_rep}: {np.round(x_i, 5)}  -lnL={value:.3f}  restarts={restarts}"
+                      f"{'' if converged else '  <-- NOT CONVERGED'}")
+                c_i = converge_c(x_i, zs_i, cz_start=c_start)
+                out.append((*_rep_curve(c_i, x_i), i_rep))
             except Exception as exc:
                 print(f"[replicate SEM] ML fit failed for replicate {i_rep}: {exc}")
         return out
@@ -1899,7 +1957,7 @@ def run_analysis(
                    Ns=float(N_s), LxLy=float(LxLy), T=T, A=A, salt=_file_digest(salt_data_path))
         return _cached_bootstrap(f"hist_{wtype}", key, n_boot, _one, cache_dir, n_jobs)
 
-    def bootstrap_samples(samples, minfunc, n_boot, init_params):
+    def bootstrap_samples(samples, n_boot, init_params):
         zinit = np.unique(samples)
         c_start = converge_c(init_params, zinit, cz_start="ideal")
         n_samples = len(samples)
@@ -1910,15 +1968,15 @@ def run_analysis(
             bootstrap_sample = samples[indices]
             zsparse, zcount = np.unique(bootstrap_sample, return_counts=True)
             c_new = np.interp(zsparse, zinit, c_start)
-            result = minimize(minfunc, init_params, args=(zsparse, c_new, zcount), method="Nelder-Mead")
-            print(i, result.x, result.fun, result.success)
-            c_new = converge_c(result.x, zsparse, cz_start=c_new)
+            x, value, _restarts, converged = fit_ml(zsparse, zcount, c_new, init_params, several_starts=False)
+            print(i, x, value, converged)
+            c_new = converge_c(x, zsparse, cz_start=c_new)
             c_new = np.interp(zinit, zsparse, c_new)
-            return c_new, result.x
+            return c_new, x
 
         key = dict(samples=samples, init=list(np.atleast_1d(init_params)), k=k_val, nterms=n_expansion_terms,
                    seed=random_seed, Ns=float(N_s), LxLy=float(LxLy), T=T, A=A, cmax_ideal=float(cmax_ideal),
-                   salt=_file_digest(salt_data_path))
+                   salt=_file_digest(salt_data_path), ml_fit=ML_FIT_VERSION)
         return _cached_bootstrap("ml", key, n_boot, _one, cache_dir, n_jobs)
 
     # ------------------------------------------------------------------
@@ -2073,25 +2131,22 @@ def run_analysis(
     c_new_sparse_all = converge_c(newp, zsparse_all, cz_start="ideal", lim=0.001)
     _fk = dict(samples=zvals_all, init=list(np.atleast_1d(newp)), k=k_val, nterms=n_expansion_terms,
                Ns=float(N_s), LxLy=float(LxLy), T=T, A=A, cmax_ideal=float(cmax_ideal),
-               salt=_file_digest(salt_data_path), code=BOOTSTRAP_CODE_VERSION)
+               salt=_file_digest(salt_data_path), code=BOOTSTRAP_CODE_VERSION, ml_fit=ML_FIT_VERSION)
     _ff = None if cache_dir is None else cache_dir / f"mlfit_full_{_hash_key(_fk)}.npy"
     if _ff is not None and _ff.exists():
         full_opt = np.load(_ff)
         print(f"[cache] full-data ML fit loaded from {_ff.name}: {full_opt}")
     else:
-        results_nm = minimize(
-            neglliter, newp,
-            args=(zsparse_all, c_new_sparse_all, zcount_all),
-            method="Nelder-Mead",
-        )
-        print(results_nm)
-        full_opt = results_nm.x
+        at_start = neglliter(newp, zsparse_all, c_new_sparse_all, zcount_all)
+        full_opt, value, restarts, converged = fit_ml(zsparse_all, zcount_all, c_new_sparse_all, newp)
+        print(f"[ML fit] all replicates: {np.round(full_opt, 5)}  -lnL={value:.3f} ({at_start - value:.2f} better than the "
+              f"weighted fit)  restarts={restarts}{'' if converged else '  <-- NOT CONVERGED'}")
         if _ff is not None:
             cache_dir.mkdir(parents=True, exist_ok=True); np.save(_ff, full_opt)
     c_opt_sparse_all = converge_c(full_opt, zsparse_all, cz_start=c_new_sparse_all)
 
     bprofiles_ml, bparams_ml = bootstrap_samples(
-        zvals_all, neglliter, n_boot=n_bootstraps, init_params=full_opt
+        zvals_all, n_boot=n_bootstraps, init_params=full_opt
     )
     stdparam = np.std(bparams_ml, axis=0)
     mxy = np.outer(stdparam, stdparam)
@@ -2105,7 +2160,7 @@ def run_analysis(
     )
     _rk = dict(samples=zvals_all, init=list(np.atleast_1d(full_opt)), k=k_val, nterms=n_expansion_terms,
                Ns=float(N_s), LxLy=float(LxLy), T=T, A=A, cmax_ideal=float(cmax_ideal),
-               nrep=N_replicates, salt=_file_digest(salt_data_path), code=BOOTSTRAP_CODE_VERSION)
+               nrep=N_replicates, salt=_file_digest(salt_data_path), code=BOOTSTRAP_CODE_VERSION, ml_fit=ML_FIT_VERSION)
     _rf = None if cache_dir is None else cache_dir / f"mlfit_replicates_{_hash_key(_rk)}.npz"
     _fields = ("c", "op", "oc", "params", "index")
     rep_curves_ml = None
