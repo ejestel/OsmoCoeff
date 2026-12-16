@@ -6,11 +6,9 @@ osmcoeff-salts-analysis/thermo_analysis/results/_comparisons/alpha_comparison_HP
     python Analysis/HP_analysis/compare_hp_alphas.py --runs <runs folder> --folder HP_NaCl_TIP3P_144
 
 Needs <runs>/analysis/HP/<folder>/alpha<N>/ for each N (python Analysis/HP_analysis/run_hp.py --runs . --folder <folder> --alphas N).
-Reads the MOLAR osmotic coefficient Pi/(nu c R T) and its SEM over the replicates (curves_<salt>_*m_<N>alphas.npz); the molal
-conversion of the analysis fails for 1 and 3 alpha terms and is flagged unreliable beyond 2, so only the molar value can be
-compared across term counts (the experimental curve drawn is the molal one). The unweighted fit is left
+Reads the molal osmotic coefficient and its SEM over the replicates (molal_<salt>_*m_<N>alphas.npz). The unweighted fit is left
 out. Bands are +/- the SEM over the replicates; the legends give the mean SEM over the plotted range and the SEM at the highest
-concentration reached.
+molality reached.
 
 Writes to <runs>/analysis/HP/comparison_alphas_<folder>/ :
   alpha_comparison.png       one panel per fit (weighted, maximum likelihood), one curve per number of terms
@@ -45,9 +43,9 @@ def load(runs, folder, salt):
         if not m_:
             continue                                          # e.g. a renamed partial run
         n = int(m_.group(1))
-        npz = list(d.glob(f"curves_{salt}_*m_{n}alphas.npz"))
+        npz = list(d.glob(f"molal_{salt}_*m_{n}alphas.npz"))
         if not npz:
-            print(f"  skip alpha{n}: no curves npz yet")
+            print(f"  skip alpha{n}: no molal npz (rerun run_hp.py --alphas {n})")
             continue
         molal = dict(np.load(npz[0], allow_pickle=True))
         inputs = json.loads((d / "run_inputs.json").read_text())["run_analysis"]
@@ -62,7 +60,7 @@ def terms_label(n):
 
 def sem_text(x, sem):
     ok = np.isfinite(sem)
-    return f"SEM: mean {np.nanmean(sem[ok]):.4f}, at max c {sem[ok][np.argmax(x[ok])]:.4f}"
+    return f"SEM: mean {np.nanmean(sem[ok]):.4f}, at max m {sem[ok][np.argmax(x[ok])]:.4f}"
 
 
 def experiment(final):
@@ -72,10 +70,9 @@ def experiment(final):
 
 
 def curve(data, fit):
-    """Molar osmotic coefficient (Pi / (nu c R T)) and its replicate SEM against the concentration axis of the curves file
-    (sorted); the molal conversion fails or is flagged unreliable for 1 and 3 alpha terms, the molar value exists for all."""
+    """Molal osmotic coefficient and its replicate SEM against molality (sorted)."""
     c = data["molal"]
-    x, y, e = (np.asarray(c[f"{key}_{fit}"], float) for key in ("c", "oc", "sem_oc"))
+    x, y, e = (np.asarray(c[f"{fit}_{key}"], float) for key in ("m", "phi", "sem"))
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(e)
     o = np.argsort(x[ok])
     return x[ok][o], y[ok][o], e[ok][o]
@@ -115,14 +112,14 @@ def main(argv=None):
             ax.plot(x[ok], y[ok], color=acol[n], lw=3.2, label=f"{terms_label(n)}\n  {sem_text(x, s)}")
             g = ok & np.isfinite(s)
             ax.fill_between(x[g], (y - s)[g], (y + s)[g], color=acol[n], alpha=0.3, lw=0)
-        ax.plot(exp_m, exp_oc, "k-o", ms=7, lw=2.4, label="Hamer & Wu (molal)")
+        ax.plot(exp_m, exp_oc, "k-o", ms=7, lw=2.4, label="Hamer & Wu")
         ax.set_title(name)
-        ax.set_xlabel("Concentration (mol/kg)")
+        ax.set_xlabel("molality (mol/kg)")
         ax.set_xlim(0, 3.7)
         ax.set_ylim(0.9, 1.5)
         ax.grid(alpha=0.3)
         ax.legend(fontsize=12.5, loc="upper left", handlelength=2.4, labelspacing=0.6)
-    np.atleast_1d(axes)[0].set_ylabel("Osmotic coefficient (molar)")
+    np.atleast_1d(axes)[0].set_ylabel("molal osmotic coefficient")
     fig.suptitle(f"{head}; one curve per number of terms, band: ± SEM over {nrep} replicates", fontsize=19)
     fig.tight_layout()
     fig.savefig(out / "alpha_comparison.png", dpi=200)
@@ -137,14 +134,14 @@ def main(argv=None):
             ax.plot(x[ok], y[ok], color=color, lw=3.2, label=f"{name}\n  {sem_text(x, s)}")
             g = ok & np.isfinite(s)
             ax.fill_between(x[g], (y - s)[g], (y + s)[g], color=color, alpha=0.3, lw=0)
-        ax.plot(exp_m, exp_oc, "k-o", ms=7, lw=2.4, label="Hamer & Wu (molal)")
+        ax.plot(exp_m, exp_oc, "k-o", ms=7, lw=2.4, label="Hamer & Wu")
         ax.set_title(terms_label(n))
-        ax.set_xlabel("Concentration (mol/kg)")
+        ax.set_xlabel("molality (mol/kg)")
         ax.set_xlim(0, 3.7)
         ax.set_ylim(0.9, 1.5)
         ax.grid(alpha=0.3)
         ax.legend(fontsize=12.5, loc="upper left", handlelength=2.4, labelspacing=0.6)
-    np.atleast_1d(axes)[0].set_ylabel("Osmotic coefficient (molar)")
+    np.atleast_1d(axes)[0].set_ylabel("molal osmotic coefficient")
     fig.suptitle(f"{head}; fit types overlaid per number of terms, band: ± SEM over {nrep} replicates", fontsize=19)
     fig.tight_layout()
     fig.savefig(out / "alpha_comparison_fit.png", dpi=200)

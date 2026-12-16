@@ -62,3 +62,15 @@ def test_curves_stop_where_the_fits_stop():
     top = float(np.max(hp.make_local_molal(_profile([1.0]), 18.01528)(_fit(0.1)["c_molar"])))
     assert out["m"].max() <= top + 1e-9
     assert out["m_all"] <= top + 1e-9
+
+
+def test_a_method_without_a_usable_pooled_curve_does_not_stop_the_others():
+    broken = _fit(0.1)
+    broken["op_bar"] = np.full_like(broken["op_bar"], np.nan)
+    broken["oc"] = np.full_like(broken["oc"], np.nan)
+    good = [(i, _fit(a)) for i, a in enumerate([0.08, 0.1, 0.12])]
+    out = hp.molal_with_replicate_sem(
+        _profile([1.0, 1.0, 1.0]), pooled={"bad": broken, "x": _fit(0.1)}, replicates={"bad": good, "x": good},
+        molar_mass_salt=58.443, vant_hoff=2, T=298.15, A_fit=0.817, kappa=5.73e-5)
+    assert list(out) == ["x"]
+    np.testing.assert_allclose(out["x"]["phi"], _run([0.08, 0.1, 0.12])["phi"])

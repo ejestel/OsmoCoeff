@@ -955,7 +955,7 @@ def molal_with_replicate_sem(prof, pooled, replicates, molar_mass_salt, to_molal
     main = thermo_from_profiles(prof, None, "", "", molar_mass_salt, methods=pooled, to_molal=to_molal, **quiet)
     grid = main["m_grid"]
     out = {}
-    for name in pooled:
+    for name in main["res"]:                                  # the methods that have a usable pooled curve
         curves, tops = [], []
         for i, fit in replicates.get(name, []):
             usable = (np.isfinite(fit["c_molar"]) & np.isfinite(fit["op_bar"])
@@ -1061,6 +1061,9 @@ def thermo_from_profiles(prof, outdir, salt, mi, molar_mass_salt, vant_hoff, T, 
         B, alphas = d["params"][0], list(d["params"][1:])      # any number of alpha terms
         cg, opg = _sorted_curve(d["c_molar"], d["op_bar"])
         _, ocg = _sorted_curve(d["c_molar"], d["oc"])
+        if len(cg) < 2:                                        # e.g. an unweighted fit that ran away: skip only this one
+            print(f"  [{name}] no usable fitted curve - left out of the molal description")
+            continue
         # this method's Pi and phi on the LOCAL molality axis
         m_of_c = to_molal(cg) if to_molal is not None else np.interp(cg, c_srt, m_srt)
         order = np.argsort(m_of_c)
@@ -2386,6 +2389,8 @@ def run_analysis(
                                          ("weighted", bprofiles_w_molal, "C1"),
                                          ("maximum_likelihood", bprofiles_ml_molal, "C2")):
         o = osmotic_by_method[method]
+        if molal and method not in molal:                      # no usable fitted curve
+            continue
         if molal:
             x, y, sem, m_all = (molal[method][key] for key in ("m", "phi", "sem", "m_all"))
         else:
